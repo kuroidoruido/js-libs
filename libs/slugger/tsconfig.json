@@ -1,7 +1,6 @@
 {
   "extends": "@anthonypena/tsconfig/base.json",
   "compilerOptions": {
-    "outDir": "dist",
     "lib": ["ES2021"]
   },
   "include": ["src/**/*.ts"],

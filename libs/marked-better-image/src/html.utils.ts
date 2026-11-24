@@ -1,4 +1,7 @@
-import { isDefinedAndNotEmpty, isNotDefinedOrEmpty } from '@anthonypena/fp';
+import {
+  isDefinedAndNotEmpty,
+  isNotDefinedOrEmpty,
+} from '@anthonypena/fp/predicates';
 import type { Marked } from 'marked';
 
 export type FigureOptions = { id?: string; className?: string };
@@ -6,11 +9,15 @@ export function figure(
   { id, className }: FigureOptions,
   ...childrens: string[]
 ) {
-  return `<figure${id ? ` id="${id}"` : ''}${className ? ` class="${className}"` : ''}>\n${childrens.join('\n')}\n</figure>`;
+  return `<figure${id ? ` id="${id}"` : ''}${
+    className ? ` class="${className}"` : ''
+  }>\n${childrens.join('\n')}\n</figure>`;
 }
 
 export function figcaption(markedInstance: Marked, ...childrens: string[]) {
-  return `<figcaption>${markedInstance.parseInline(childrens.join('\n'))}</figcaption>`;
+  return `<figcaption>${markedInstance.parseInline(
+    childrens.join('\n'),
+  )}</figcaption>`;
 }
 
 export type ImgOptions = {

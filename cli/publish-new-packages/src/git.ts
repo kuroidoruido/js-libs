@@ -1,4 +1,4 @@
-import anthonypenaFp from '@anthonypena/fp';
+import * as anthonypenaFp from '@anthonypena/fp';
 import nodePath from 'node:path';
 import { simpleGit } from 'simple-git';
 

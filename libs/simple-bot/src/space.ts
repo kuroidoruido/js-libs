@@ -1,4 +1,4 @@
-import { isDefined } from '@anthonypena/fp';
+import { isDefined } from '@anthonypena/fp/predicates';
 import { BaseContext, Bot } from './bot';
 import { printInConsole } from './emitters/print-in-console';
 import { env } from './env';

@@ -1,5 +1,8 @@
-import { isDefinedAndNotEmpty, isNotDefinedOrEmpty } from '@anthonypena/fp';
-import { marked, Marked, type MarkedExtension, type Tokens } from 'marked';
+import {
+  isDefinedAndNotEmpty,
+  isNotDefinedOrEmpty,
+} from '@anthonypena/fp/predicates';
+import { Marked, marked, type MarkedExtension, type Tokens } from 'marked';
 import { figcaption, figure, img, purgeHtmlTags } from './html.utils';
 
 export interface MarkedBetterImageOptions {

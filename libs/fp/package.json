@@ -1,19 +1,44 @@
 {
   "name": "@anthonypena/fp",
-  "version": "1.0.2",
+  "version": "2.0.0-beta.1",
   "description": "Basic functional programming for TypeScript coders.",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kuroidoruido/js-libs.git",
+    "url": "git+https://github.com/kuroidoruido/js-libs.git",
     "directory": "libs/fp"
   },
-  "main": "dist/index.js",
+  "type": "module",
   "types": "dist/index.d.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./basic": {
+      "types": "./dist/basic.d.ts",
+      "default": "./dist/basic.js"
+    },
+    "./clone": {
+      "types": "./dist/clone.d.ts",
+      "default": "./dist/clone.js"
+    },
+    "./equality": {
+      "types": "./dist/equality.d.ts",
+      "default": "./dist/equality.js"
+    },
+    "./predicates": {
+      "types": "./dist/predicates.d.ts",
+      "default": "./dist/predicates.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
   "private": false,
   "scripts": {
-    "clean": "rimraf ./dist",
-    "build-ts": "tsc",
-    "build": "run-s clean build-ts",
+    "build": "tsup",
     "test": "vitest",
     "pretty": "prettier . --check",
     "pretty-fix": "prettier . --write",
@@ -27,12 +52,12 @@
     "@anthonypena/eslint-plugin": "workspace:*",
     "@anthonypena/prettier-config": "workspace:*",
     "@anthonypena/tsconfig": "workspace:*",
-    "eslint": "^8.57.0",
-    "npm-run-all": "^4.1.5",
-    "prettier": "^3.2.5",
-    "rimraf": "^5.0.5",
-    "typescript": "^5.4.3",
-    "vitest": "^1.4.0"
+    "@anthonypena/tsup-config": "workspace:*",
+    "eslint": "catalog:",
+    "prettier": "catalog:",
+    "tsup": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   },
   "prettier": "@anthonypena/prettier-config"
 }

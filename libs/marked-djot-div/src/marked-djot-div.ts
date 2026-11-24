@@ -1,5 +1,5 @@
 import { marked } from 'marked';
-import { isDefined } from '@anthonypena/fp';
+import { isDefined } from '@anthonypena/fp/predicates';
 
 export function markedDjotDiv(): marked.MarkedExtension {
   return {

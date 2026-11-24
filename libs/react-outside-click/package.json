@@ -1,14 +1,23 @@
 {
   "name": "@anthonypena/react-outside-click",
-  "version": "0.1.0",
+  "version": "0.2.0-beta.1",
   "description": "Helper to listen clicks outside of an element wrapped for React.",
-  "main": "dist/index.js",
+  "type": "module",
   "types": "dist/index.d.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
   "private": false,
   "scripts": {
-    "clean": "rimraf ./dist",
-    "build-ts": "tsc",
-    "build": "run-s clean build-ts",
+    "build": "tsup",
     "pretty": "prettier . --check",
     "pretty-fix": "prettier . --write",
     "lint": "eslint --ext ts,tsx,js,tsx src",
@@ -17,24 +26,24 @@
   "keywords": [],
   "author": "Anthony Pena",
   "license": "MIT",
-  "peerDependencies": {
-    "react": "^17.x.x || ^18.x.x"
-  },
   "dependencies": {
     "@anthonypena/outside-click": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^17.x.x || ^18.x.x"
   },
   "devDependencies": {
     "@anthonypena/eslint-plugin": "workspace:*",
     "@anthonypena/prettier-config": "workspace:*",
     "@anthonypena/tsconfig": "workspace:*",
+    "@anthonypena/tsup-config": "workspace:*",
     "@types/react": "^18.3.2",
-    "eslint": "^8.57.0",
-    "npm-run-all": "^4.1.5",
-    "prettier": "^3.2.5",
+    "eslint": "catalog:",
+    "prettier": "catalog:",
     "react": "^17.x.x",
-    "rimraf": "^5.0.5",
-    "typescript": "^5.4.3",
-    "vitest": "^1.4.0"
+    "tsup": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   },
   "prettier": "@anthonypena/prettier-config"
 }

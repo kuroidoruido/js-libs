@@ -4,7 +4,7 @@ import {
   isDefinedAndNotEmpty,
   isNotDefined,
   isNotDefinedOrEmpty,
-} from '@anthonypena/fp';
+} from '@anthonypena/fp/predicates';
 
 export type SeriesDef = Record<string, SerieDef>;
 

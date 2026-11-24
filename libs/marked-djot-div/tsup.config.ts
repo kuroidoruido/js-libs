@@ -1,12 +1,3 @@
-import { defineConfig } from 'tsup';
+import { defineConfig } from '@anthonypena/tsup-config';
 
-export default defineConfig({
-  entry: ['src/index.ts'],
-  splitting: false,
-  sourcemap: true,
-  format: 'esm',
-  clean: true,
-  dts: true,
-  bundle: true,
-  noExternal: [/^@anthonypena\/.*/],
-});
+export default defineConfig();

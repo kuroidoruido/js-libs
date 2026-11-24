@@ -1,20 +1,28 @@
 {
   "name": "@anthonypena/types-utils",
-  "version": "1.0.0",
+  "version": "2.0.0-beta.1",
   "description": "Some types utils",
   "repository": {
     "type": "git",
     "url": "https://github.com/kuroidoruido/js-libs.git",
     "directory": "libs/types-utils"
   },
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
   "type": "module",
+  "types": "dist/index.d.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
   "private": false,
   "scripts": {
-    "clean": "rimraf ./dist",
-    "build-ts": "tsc",
-    "build": "run-s clean build-ts",
+    "build": "tsup",
     "test": "echo 0",
     "pretty": "prettier . --check",
     "pretty-fix": "prettier . --write",
@@ -28,11 +36,11 @@
     "@anthonypena/eslint-plugin": "workspace:*",
     "@anthonypena/prettier-config": "workspace:*",
     "@anthonypena/tsconfig": "workspace:*",
-    "eslint": "^8.57.0",
-    "npm-run-all": "^4.1.5",
-    "prettier": "^3.2.5",
-    "rimraf": "^5.0.5",
-    "typescript": "^5.4.3",
+    "@anthonypena/tsup-config": "workspace:*",
+    "eslint": "catalog:",
+    "prettier": "catalog:",
+    "tsup": "catalog:",
+    "typescript": "catalog:",
     "typescript-eslint": "^7.5.0"
   },
   "prettier": "@anthonypena/prettier-config"

@@ -1,4 +1,5 @@
-import { identity, isDefinedAndNotEmpty } from '@anthonypena/fp';
+import { identity } from '@anthonypena/fp/basic';
+import { isDefinedAndNotEmpty } from '@anthonypena/fp/predicates';
 import { Trigger } from './bot';
 
 /* LOGICAL TRIGGERS */

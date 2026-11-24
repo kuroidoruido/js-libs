@@ -84,8 +84,7 @@ async function pnpmExec(repo: string, packagePath: string, command: string) {
         cwd: libDir,
         env: {
           ...process.env,
-          NODE_OPTIONS:
-            (process.env.NODE_OPTIONS + ' ' ?? '') + '--trace-uncaught',
+          NODE_OPTIONS: (process.env.NODE_OPTIONS ?? '') + ' --trace-uncaught',
         },
       },
       (err, stdout, stderr) => {

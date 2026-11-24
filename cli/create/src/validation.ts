@@ -1,4 +1,4 @@
-import anthonypenaFp from '@anthonypena/fp';
+import * as anthonypenaFp from '@anthonypena/fp';
 import { TEMPLATES } from './template.data';
 import type { Args } from './api';
 import { logger } from './logger';

@@ -1,11 +1,11 @@
 {
   "name": "@anthonypena/tsconfig",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Personal typescript configuration",
-  "private": false,
   "files": [
     "*.json"
   ],
+  "private": false,
   "scripts": {
     "pretty": "prettier . --check",
     "pretty-fix": "prettier . --write"
@@ -15,7 +15,7 @@
   "license": "MIT",
   "devDependencies": {
     "@anthonypena/prettier-config": "workspace:*",
-    "prettier": "^3.2.5"
+    "prettier": "catalog:"
   },
   "prettier": "@anthonypena/prettier-config"
 }

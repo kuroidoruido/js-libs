@@ -1,0 +1,27 @@
+{
+  "name": "@anthonypena/tsup-config",
+  "version": "0.1.0",
+  "description": "Shared tsup configuration for @anthonypena packages.",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js"
+  ],
+  "keywords": [],
+  "author": "Anthony Pena",
+  "license": "MIT",
+  "scripts": {
+    "pretty": "prettier . --check",
+    "pretty-fix": "prettier . --write"
+  },
+  "devDependencies": {
+    "@anthonypena/prettier-config": "workspace:*",
+    "prettier": "catalog:",
+    "tsup": "catalog:"
+  },
+  "prettier": "@anthonypena/prettier-config"
+}

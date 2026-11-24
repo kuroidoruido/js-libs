@@ -1,8 +1,6 @@
 {
   "extends": "@anthonypena/tsconfig/base.json",
-  "compilerOptions": {
-    "outDir": "dist"
-  },
+  "compilerOptions": {},
   "include": ["src/**/*.ts"],
   "exclude": ["dist", "node_modules", "src/**/*.spec.ts"]
 }

@@ -1,6 +1,6 @@
-import { marked, Marked, type MarkedExtension, Tokens } from 'marked';
+import { Marked, marked, type MarkedExtension, Tokens } from 'marked';
 import { Slugger } from '@anthonypena/slugger';
-import { isDefinedAndNotEmpty } from '@anthonypena/fp';
+import { isDefinedAndNotEmpty } from '@anthonypena/fp/predicates';
 import { figcaption, figure, img, purgeHtmlTags } from './html.utils';
 
 export interface MarkedImageGalleryOptions {

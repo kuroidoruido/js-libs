@@ -1,19 +1,28 @@
 {
   "name": "@anthonypena/slugger",
-  "version": "1.0.2",
+  "version": "2.0.0-beta.1",
   "description": "Slugger generator.",
   "repository": {
     "type": "git",
     "url": "https://github.com/kuroidoruido/js-libs.git",
     "directory": "libs/slugger"
   },
-  "main": "dist/index.mjs",
-  "types": "dist/index.d.mts",
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
   "private": false,
   "scripts": {
-    "clean": "rimraf ./dist",
-    "build-ts": "tsup src/index.ts",
-    "build": "run-s clean build-ts",
+    "build": "tsup",
     "test": "vitest",
     "pretty": "prettier . --check",
     "pretty-fix": "prettier . --write",
@@ -28,13 +37,12 @@
     "@anthonypena/fp": "workspace:*",
     "@anthonypena/prettier-config": "workspace:*",
     "@anthonypena/tsconfig": "workspace:*",
-    "eslint": "^8.57.0",
-    "npm-run-all": "^4.1.5",
-    "prettier": "^3.2.5",
-    "rimraf": "^5.0.5",
-    "tsup": "^8.5.0",
-    "typescript": "^5.4.3",
-    "vitest": "^1.4.0"
+    "@anthonypena/tsup-config": "workspace:*",
+    "eslint": "catalog:",
+    "prettier": "catalog:",
+    "tsup": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   },
   "prettier": "@anthonypena/prettier-config"
 }

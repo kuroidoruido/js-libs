@@ -1,6 +1,6 @@
 const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
 
-import { isNotDefined } from '@anthonypena/fp';
+import { isNotDefined } from '@anthonypena/fp/predicates';
 import { DataFetcher, FetcherResult } from '../bot';
 
 export type GptOption = {

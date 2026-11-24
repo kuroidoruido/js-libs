@@ -1,5 +1,8 @@
 import type { marked } from 'marked';
-import { isDefinedAndNotEmpty, isNotDefinedOrEmpty } from '@anthonypena/fp';
+import {
+  isDefinedAndNotEmpty,
+  isNotDefinedOrEmpty,
+} from '@anthonypena/fp/predicates';
 
 export interface MarkedStyledImageOptions {
   knownStyles: string[];

@@ -1,5 +1,5 @@
 import type { marked } from 'marked';
-import { isNotDefined } from '@anthonypena/fp';
+import { isNotDefined } from '@anthonypena/fp/predicates';
 
 export interface MarkedInlineAsciiPunctuationsOptions {}
 
