@@ -1,0 +1,56 @@
+{
+  "name": "@anthonypena/ninja-devtools",
+  "version": "0.1.0",
+  "description": "Simple business oriented devtools framework.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kuroidoruido/js-libs.git",
+    "directory": "libs/fp"
+  },
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./devtool": {
+      "types": "./dist/devtool.d.ts",
+      "default": "./dist/devtool.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "private": false,
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest",
+    "pretty": "prettier . --check",
+    "pretty-fix": "prettier . --write",
+    "lint": "eslint --ext ts,tsx,js,tsx src",
+    "lint-fix": "pnpm lint --fix",
+    "demo": "http-serve -p 9090 . -o ./demo/index.html"
+  },
+  "keywords": [],
+  "author": "Anthony Pena",
+  "license": "MIT",
+  "dependencies": {
+    "@anthonypena/fp": "workspace:*"
+  },
+  "devDependencies": {
+    "@anthonypena/eslint-plugin": "workspace:*",
+    "@anthonypena/prettier-config": "workspace:*",
+    "@anthonypena/tsconfig": "workspace:*",
+    "@anthonypena/tsup-config": "workspace:*",
+    "eslint": "catalog:",
+    "http-serve": "^1.0.1",
+    "prettier": "catalog:",
+    "tsup": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "prettier": "@anthonypena/prettier-config"
+}
