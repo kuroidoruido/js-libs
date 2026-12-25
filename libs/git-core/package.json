@@ -1,0 +1,57 @@
+{
+  "name": "@anthonypena/git-core",
+  "version": "0.1.0",
+  "description": "Framework-independent Git workflows and local-first write scheduling.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kuroidoruido/js-libs.git",
+    "directory": "libs/git-core"
+  },
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "private": false,
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --ext ts,tsx,js,tsx src",
+    "lint-fix": "pnpm lint --fix",
+    "pretty": "prettier . --check",
+    "pretty-fix": "prettier . --write",
+    "openspec": "openspec"
+  },
+  "keywords": [
+    "git",
+    "scheduler",
+    "local-first"
+  ],
+  "author": "Anthony Pena",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@anthonypena/eslint-plugin": "workspace:*",
+    "@anthonypena/prettier-config": "workspace:*",
+    "@anthonypena/tsconfig": "workspace:*",
+    "@anthonypena/tsup-config": "workspace:*",
+    "@fission-ai/openspec": "~2.3.0",
+    "eslint": "catalog:",
+    "prettier": "catalog:",
+    "tsup": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "prettier": "@anthonypena/prettier-config"
+}
