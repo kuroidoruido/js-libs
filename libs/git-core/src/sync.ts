@@ -2,7 +2,7 @@ import type { BranchOptions, GitPort } from './contracts';
 import { emitDiagnostic } from './diagnostics';
 import {
   asPullError,
-  GitError,
+  asPushError,
   type PullRebaseOutcome,
   type PushOutcome,
   type SyncOutcome,
@@ -133,15 +133,16 @@ export async function push(
       },
       secrets,
     );
-    return {
-      ok: false,
-      error:
-        err instanceof GitError && err.kind === 'auth' ? 'auth' : 'network',
-    };
+    return { ok: false, error: asPushError(err) };
   }
 }
 
-/** Perform exactly one pull-rebase followed by one push attempt. */
+/**
+ * Perform one pull-rebase followed by one push attempt, then exactly one more
+ * pull-rebase and push only when the first push is rejected because the remote
+ * advanced. Authentication and ordinary network failures return immediately
+ * without a retry. Success returns the latest completed pull-rebase result.
+ */
 export async function syncRepository(
   git: GitPort,
   options: BranchOptions,
@@ -149,6 +150,12 @@ export async function syncRepository(
   const pull = await pullRebase(git, options);
   if (!pull.ok) return pull;
   const pushed = await push(git, options);
-  if (!pushed.ok) return { ok: false, error: pushed.error };
-  return pull;
+  if (pushed.ok) return pull;
+  if (pushed.error !== 'conflict') return { ok: false, error: pushed.error };
+
+  const retryPull = await pullRebase(git, options);
+  if (!retryPull.ok) return retryPull;
+  const retryPush = await push(git, options);
+  if (!retryPush.ok) return { ok: false, error: retryPush.error };
+  return retryPull;
 }

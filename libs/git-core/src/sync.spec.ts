@@ -1,10 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { BranchOptions } from './contracts';
+import { GitPort, type BranchOptions } from './contracts';
 import { GitError } from './errors';
-import { pullRebase, syncRepository } from './sync';
+import { pullRebase, push, syncRepository } from './sync';
 import { FakeGitPort } from './testing/fake-git-port';
 
 const CREDS = { username: 'camille-dev', password: 'tok' };
+
+/** Structural fixture mirroring the transport PushRejectedError payload shape. */
+function pushRejectedFixture(reason: string) {
+  const error = new Error(
+    reason === 'not-fast-forward'
+      ? 'Push rejected because it was not a simple fast-forward. Use "force: true" to override.'
+      : 'Push rejected because tag already exists. Use "force: true" to override.',
+  );
+  error.name = 'PushRejectedError';
+  return Object.assign(error, {
+    code: 'PushRejectedError',
+    data: { reason },
+  });
+}
 
 function makeSync(overrides: Record<string, unknown> = {}) {
   const git = new FakeGitPort();
@@ -40,6 +54,95 @@ function upToDate(overrides: Record<string, unknown> = {}) {
   });
 }
 
+describe('push', () => {
+  it('pushes and updates the remote-tracking ref after success', async () => {
+    const { git, options, mocks } = makeSync();
+    await expect(push(git, options)).resolves.toEqual({ ok: true });
+    expect(mocks.push).toHaveBeenCalledWith('main', CREDS, {
+      remoteName: 'origin',
+    });
+    expect(mocks.writeRef).toHaveBeenCalledWith(
+      'refs/remotes/origin/main',
+      'L',
+      { force: true },
+    );
+  });
+
+  it('maps a remote-advance rejection to conflict without updating the remote-tracking ref', async () => {
+    const { git, options, mocks } = makeSync({
+      push: vi.fn().mockRejectedValue(pushRejectedFixture('not-fast-forward')),
+    });
+    await expect(push(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+    });
+    expect(mocks.writeRef).not.toHaveBeenCalled();
+  });
+
+  it('maps a wrapped remote-advance rejection to conflict', async () => {
+    const { git, options } = makeSync({
+      push: vi.fn().mockRejectedValue(
+        new GitError('network', 'push failed', {
+          cause: pushRejectedFixture('not-fast-forward'),
+        }),
+      ),
+    });
+    await expect(push(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+    });
+  });
+
+  it('maps authentication failures to auth', async () => {
+    const { git, options, mocks } = makeSync({
+      push: vi.fn().mockRejectedValue(new GitError('auth', '403')),
+    });
+    await expect(push(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'auth',
+    });
+    expect(mocks.writeRef).not.toHaveBeenCalled();
+  });
+
+  it('maps ordinary network failures to network', async () => {
+    const gitError = makeSync({
+      push: vi.fn().mockRejectedValue(new GitError('network', 'boom')),
+    });
+    await expect(push(gitError.git, gitError.options)).resolves.toEqual({
+      ok: false,
+      error: 'network',
+    });
+    const offline = makeSync({
+      push: vi.fn().mockRejectedValue(new Error('offline')),
+    });
+    await expect(push(offline.git, offline.options)).resolves.toEqual({
+      ok: false,
+      error: 'network',
+    });
+    const tagExists = makeSync({
+      push: vi.fn().mockRejectedValue(pushRejectedFixture('tag-exists')),
+    });
+    await expect(push(tagExists.git, tagExists.options)).resolves.toEqual({
+      ok: false,
+      error: 'network',
+    });
+  });
+
+  it('redacts a fake push token from serialized diagnostics', async () => {
+    const token = 'FAKE_PUSH_TOKEN';
+    const { git, options, diagnostics } = makeSync({
+      push: vi.fn().mockRejectedValue(new Error(`push failed ${token}`)),
+    });
+    await expect(
+      push(git, {
+        ...options,
+        credentials: { username: 'camille-dev', password: token },
+      }),
+    ).resolves.toEqual({ ok: false, error: 'network' });
+    expect(JSON.stringify(diagnostics.emit.mock.calls)).not.toContain(token);
+  });
+});
+
 describe('sync workflows', () => {
   it('pulls rebase then pushes and reports the pull result', async () => {
     const { git, options, mocks } = upToDate();
@@ -71,10 +174,11 @@ describe('sync workflows', () => {
       ok: false,
       error: 'auth',
     });
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(mocks.push).not.toHaveBeenCalled();
   });
 
-  it('reports push failures as auth or network', async () => {
+  it('reports push failures as auth or network without a retry', async () => {
     const auth = upToDate({
       push: vi.fn().mockRejectedValue(new GitError('auth', '403')),
     });
@@ -82,15 +186,19 @@ describe('sync workflows', () => {
       ok: false,
       error: 'auth',
     });
+    expect(auth.mocks.push).toHaveBeenCalledTimes(1);
+    expect(auth.mocks.fetch).toHaveBeenCalledTimes(1);
     const network = upToDate({
       push: vi.fn().mockRejectedValue(new GitError('network', 'boom')),
     });
     await expect(syncRepository(network.git, network.options)).resolves.toEqual(
       { ok: false, error: 'network' },
     );
+    expect(network.mocks.push).toHaveBeenCalledTimes(1);
+    expect(network.mocks.fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('does not automatically retry a rejected push', async () => {
+  it('does not automatically retry an ordinary network push failure', async () => {
     const { git, options, mocks } = upToDate({
       push: vi.fn().mockRejectedValue(new GitError('network', 'rejected')),
     });
@@ -100,6 +208,75 @@ describe('sync workflows', () => {
     });
     expect(mocks.push).toHaveBeenCalledTimes(1);
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries exactly once after a remote-advance rejection and returns the latest pull result', async () => {
+    const { git, options, mocks } = makeSync({
+      resolveRef: vi
+        .fn()
+        .mockResolvedValueOnce('X')
+        .mockResolvedValueOnce('L')
+        .mockResolvedValue('L'),
+      resolveRefOrNull: vi
+        .fn()
+        .mockResolvedValueOnce('X')
+        .mockResolvedValue('R'),
+      findMergeBase: vi.fn().mockResolvedValue(['L']),
+      push: vi
+        .fn()
+        .mockRejectedValueOnce(pushRejectedFixture('not-fast-forward'))
+        .mockResolvedValue(undefined),
+    });
+    await expect(syncRepository(git, options)).resolves.toEqual({
+      ok: true,
+      result: 'fast-forward',
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.push).toHaveBeenCalledTimes(2);
+    expect(mocks.findMergeBase).toHaveBeenCalledTimes(1);
+    expect(mocks.push.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.fetch.mock.invocationCallOrder[1],
+    );
+    expect(mocks.writeRef).toHaveBeenCalledWith(
+      'refs/remotes/origin/main',
+      'L',
+      { force: true },
+    );
+  });
+
+  it('returns a retry pull conflict without attempting the second push', async () => {
+    const { git, options, mocks } = makeSync({
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(
+          new GitError(
+            'conflict',
+            'CONFLICT (content): automatic merge failed',
+          ),
+        ),
+      push: vi
+        .fn()
+        .mockRejectedValueOnce(pushRejectedFixture('not-fast-forward')),
+    });
+    await expect(syncRepository(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns conflict after a double remote-advance rejection without further attempts', async () => {
+    const { git, options, mocks } = makeSync({
+      push: vi.fn().mockRejectedValue(pushRejectedFixture('not-fast-forward')),
+    });
+    await expect(syncRepository(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.push).toHaveBeenCalledTimes(2);
   });
 
   it('fast-forwards when the merge base is the local tip', async () => {
@@ -228,5 +405,29 @@ describe('sync workflows', () => {
     expect(JSON.stringify(diagnostics.emit.mock.calls)).not.toContain(
       'FAKE_SYNC_TOKEN',
     );
+  });
+
+  it('runs the README sync retry example', async () => {
+    const port = Object.create(GitPort.prototype) as GitPort;
+    let pushes = 0;
+    Object.assign(port, {
+      fetch: async () => {},
+      resolveRef: async () => 'abc',
+      resolveRefOrNull: async () => 'abc',
+      writeRef: async () => {},
+      push: async () => {
+        pushes += 1;
+        if (pushes === 1) throw new Error('push rejected: non-fast-forward');
+      },
+    });
+
+    const outcome = await syncRepository(port, {
+      branch: 'main',
+      credentials: { username: 'fixture', password: 'FAKE_TOKEN_NOT_A_SECRET' },
+      remoteName: 'origin',
+      namespace: 'docs',
+    });
+    expect(outcome).toEqual({ ok: true, result: 'up-to-date' });
+    expect(pushes).toBe(2);
   });
 });

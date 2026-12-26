@@ -9,6 +9,20 @@ const MESSAGE = '2026 - add Fixture Book\n2026 - move Fixture Book to reading';
 const AUTHOR = { name: 'fixture-user', email: 'fixture-user@localhost' };
 const CREDS = { username: 'fixture-user', password: 'FAKE_TOKEN_NOT_A_SECRET' };
 
+/** Structural fixture mirroring the transport PushRejectedError payload shape. */
+function pushRejectedFixture(reason: string) {
+  const error = new Error(
+    reason === 'not-fast-forward'
+      ? 'Push rejected because it was not a simple fast-forward. Use "force: true" to override.'
+      : 'Push rejected because tag already exists. Use "force: true" to override.',
+  );
+  error.name = 'PushRejectedError';
+  return Object.assign(error, {
+    code: 'PushRejectedError',
+    data: { reason },
+  });
+}
+
 function makeCommit(
   overrides: Record<string, unknown> = {},
   optionOverrides: Partial<CommitAndSyncOptions> = {},
@@ -161,6 +175,67 @@ describe('commit workflows', () => {
     expect(mocks.addFile).toHaveBeenCalledTimes(1);
     expect(mocks.commit).toHaveBeenCalledTimes(1);
     expect(mocks.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries the sync once after a remote-advance rejection without repeating the commit phase', async () => {
+    const { git, options, mocks } = makeCommit({
+      statusMatrix: vi.fn().mockResolvedValue([['books/added.md', 0, 2, 0]]),
+      push: vi
+        .fn()
+        .mockRejectedValueOnce(pushRejectedFixture('not-fast-forward'))
+        .mockResolvedValue(undefined),
+    });
+    await expect(commitAndSync(git, options)).resolves.toEqual({
+      ok: true,
+      committed: true,
+      result: 'up-to-date',
+    });
+    expect(mocks.addFile).toHaveBeenCalledTimes(1);
+    expect(mocks.commit).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.push).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains commitCompleted true when the retry pull-rebase conflicts', async () => {
+    const { git, options, mocks } = makeCommit({
+      statusMatrix: vi.fn().mockResolvedValue([['books/added.md', 0, 2, 0]]),
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(
+          new GitError(
+            'conflict',
+            'CONFLICT (content): automatic merge failed',
+          ),
+        ),
+      push: vi
+        .fn()
+        .mockRejectedValueOnce(pushRejectedFixture('not-fast-forward')),
+    });
+    await expect(commitAndSync(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+      commitCompleted: true,
+    });
+    expect(mocks.commit).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains commitCompleted true after a double remote-advance rejection without recommitting', async () => {
+    const { git, options, mocks } = makeCommit({
+      statusMatrix: vi.fn().mockResolvedValue([['books/added.md', 0, 2, 0]]),
+      push: vi.fn().mockRejectedValue(pushRejectedFixture('not-fast-forward')),
+    });
+    await expect(commitAndSync(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+      commitCompleted: true,
+    });
+    expect(mocks.addFile).toHaveBeenCalledTimes(1);
+    expect(mocks.commit).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.push).toHaveBeenCalledTimes(2);
   });
 
   it('reports commitCompleted false when the commit phase fails', async () => {

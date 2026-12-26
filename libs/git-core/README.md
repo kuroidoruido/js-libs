@@ -1,6 +1,6 @@
 # @anthonypena/git-core
 
-**Experimental — version `0.1.0`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
+**Experimental — version `0.1.1`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
 
 ## Installation
 
@@ -94,6 +94,37 @@ console.log(outcome); // { ok: true, committed: true, result: 'up-to-date' }
 
 This example runs in `src/commit.spec.ts`.
 
+### Sync with a remote-advance retry
+
+```ts
+import { syncRepository, GitPort } from '@anthonypena/git-core';
+
+const port = Object.create(GitPort.prototype) as GitPort;
+let pushes = 0;
+Object.assign(port, {
+  fetch: async () => {},
+  resolveRef: async () => 'abc',
+  resolveRefOrNull: async () => 'abc',
+  writeRef: async () => {},
+  push: async () => {
+    pushes += 1;
+    if (pushes === 1) throw new Error('push rejected: non-fast-forward');
+  },
+});
+
+const outcome = await syncRepository(port, {
+  branch: 'main',
+  credentials: { username: 'fixture', password: 'FAKE_TOKEN_NOT_A_SECRET' },
+  remoteName: 'origin',
+  namespace: 'docs',
+});
+
+console.log(outcome); // { ok: true, result: 'up-to-date' }
+console.log(pushes); // 2: exactly one automatic retry
+```
+
+This example runs in `src/sync.spec.ts`.
+
 ### Schedule and flush writes
 
 ```ts
@@ -145,11 +176,11 @@ Fetches the caller's branch and remote, then returns `up-to-date`, `fast-forward
 
 ### `push(port, options)`
 
-Pushes one branch through the supplied port and updates its remote-tracking ref after success. It accepts the same branch options as `pullRebase`.
+Pushes one branch through the supplied port and updates its remote-tracking ref after success. It accepts the same branch options as `pullRebase`. A push rejected because the remote advanced (non-fast-forward) reports a `conflict` failure; authentication failures report `auth` and ordinary transport failures report `network`.
 
 ### `syncRepository(port, options)`
 
-Performs exactly one pull-rebase followed by one push attempt and returns the pull result. A pull failure skips the push; a push failure is returned without any automatic pull or push retry.
+Performs an initial pull-rebase followed by one push attempt and returns the pull result. A pull failure skips the push. When the first push is rejected because the remote advanced (`conflict`), sync performs exactly one more pull-rebase and one more push, then returns the latest pull result and updates the remote-tracking ref after success. A retry pull-rebase failure is returned without the second push, and a second remote-advance rejection returns `conflict` without further attempts. `auth` and ordinary `network` push failures return immediately without any automatic retry.
 
 ### `commitChanges(port, options)`
 
@@ -157,7 +188,7 @@ Stages additions, deletions and already-staged changes only at `rootPath` (or an
 
 ### `commitAndSync(port, options)`
 
-Runs one commit phase and then one `syncRepository` call, including after a no-op commit. Its options combine `CommitOptions` and branch options. A successful result includes `committed` and the sync `result`.
+Runs one commit phase and then one `syncRepository` call, including after a no-op commit. Its options combine `CommitOptions` and branch options. A successful result includes `committed` and the sync `result`. The automatic sync retry never repeats the commit phase, and every post-commit failure keeps `commitCompleted: true`.
 
 ### `WriteScheduler`
 
@@ -181,7 +212,7 @@ The optional `timing` port supplies `now()`, `setTimeout()` and `clearTimeout()`
 
 ### Sync outcomes
 
-`PullRebaseOutcome` and `SyncOutcome` return `{ ok: true, result }` or `{ ok: false, error }`, with results `up-to-date`, `fast-forward` and `rebased`, and errors `conflict`, `auth` and `network`. `PushOutcome` returns `{ ok: true }` or an `auth`/`network` failure. Synchronization never retries automatically.
+`PullRebaseOutcome` and `SyncOutcome` return `{ ok: true, result }` or `{ ok: false, error }`, with results `up-to-date`, `fast-forward` and `rebased`, and errors `conflict`, `auth` and `network`. `PushOutcome` returns `{ ok: true }` or a `conflict`/`auth`/`network` failure, where `conflict` means the push was rejected because the remote advanced. Synchronization retries exactly once after a remote-advance `conflict` and never retries `auth` or ordinary `network` failures.
 
 ### Commit outcomes
 
