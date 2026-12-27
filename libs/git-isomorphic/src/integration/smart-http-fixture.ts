@@ -158,6 +158,8 @@ export interface SmartHttpFixtureOptions {
    * alive until stop() terminates it.
    */
   readonly hangCgiChild?: boolean;
+  /** Test-only: emit a stdin error immediately before writing the CGI body. */
+  readonly injectStdinError?: 'EPIPE' | 'EINVAL';
   /** Test-only deferred phase gates for deterministic cleanup tests. */
   readonly hooks?: SmartHttpFixtureHooks;
 }
@@ -446,6 +448,27 @@ export async function startSmartHttpFixture(
                 .end(`fixture CGI failure: ${String(err)} ${stderr}`);
             }
           });
+          child.stdin.on('error', (err: NodeJS.ErrnoException) => {
+            // The CGI child can close stdin while its response is completing.
+            // Its close handler owns the HTTP result; consume the expected
+            // disconnect instead of raising an uncaught exception later.
+            if (err.code === 'EPIPE') return;
+            if (responded || res.destroyed) return;
+            responded = true;
+            try {
+              if (!res.headersSent) res.writeHead(500);
+              res.end(`fixture CGI stdin failure: ${String(err)}`);
+            } catch {
+              // Best effort: the socket is already gone.
+            }
+          });
+          if (options.injectStdinError) {
+            const error = Object.assign(
+              new Error(`injected stdin ${options.injectStdinError}`),
+              { code: options.injectStdinError },
+            );
+            child.stdin.emit('error', error);
+          }
           if (hang) {
             child.stdin.write(requestBody);
           } else {
