@@ -28,7 +28,7 @@
     "dist"
   ],
   "sideEffects": false,
-  "private": true,
+  "private": false,
   "scripts": {
     "build": "tsup",
     "test": "vitest run",
