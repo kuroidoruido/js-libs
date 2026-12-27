@@ -1,0 +1,102 @@
+# Tasks
+
+## 1. Package scaffold
+
+- [x] 1.1 Create the `@anthonypena/git-expo@0.1.0` manifest with root/`fs`/`git` exports, local scripts, limited runtime dependencies, explicit `isomorphic-git` HTTP default dependency and Expo SDK 58 peer/dev alignment; verify `pnpm install` succeeds without duplicating the app's Expo package.
+- [x] 1.2 Add strict TypeScript, multi-entry tsup, Vitest, ESLint and Prettier configuration plus the three public entry points; verify typecheck and build emit the expected ESM files and declarations.
+- [x] 1.3 Create the README skeleton with experimental `0.1.0` status, npm/local installation, entry-point map, limits, validation commands and local OpenSpec location; verify required headings and scripts match the manifest.
+
+## 2. Pure helpers and path factory
+
+- [x] 2.1 Implement root-pure URI decoding, parent directory, filesystem-error and stats helpers; verify plain-Node tests cover double encoding, invalid escapes, existing file URIs, `ENOENT` variants, unrelated errors, modes, sizes and timestamps without Expo mocks.
+- [x] 2.2 Implement the pure path factory with caller-supplied document/repo identity and generated Git/worktree paths; verify ported tests cover custom names, relative/absolute resolution, trailing `/.`, encoded-prefix mapping, segment encoding and undefined/empty `documentDirectory` without module resets.
+- [x] 2.3 Document the pure helpers and path factory with runnable Node examples; verify the examples execute from the root entry point and contain no static Expo import or hardcoded application name.
+
+## 3. Expo filesystem client
+
+- [x] 3.1 Implement the injectable `/fs` client for read/write/mkdir/readdir/rename/rmdir/unlink with explicit `Buffer`; verify fake-LegacyFS tests cover UTF-8/base64 round trips, parent creation order, existing parents, rename and idempotent deletion.
+- [x] 3.2 Complete stat/lstat, unsupported links, invalid argument probes and structured diagnostics; verify tests cover stats/ENOENT mapping, silent expected probes, unexpected-failure entries, credential redaction and structural compatibility with `git-isomorphic` without `as never`.
+- [x] 3.3 Document `/fs` construction, operations, diagnostics and limits with an injected-fake example; verify the example runs and source contains no application logger or Expo singleton.
+
+## 4. Composed Expo Git port
+
+- [x] 4.1 Implement the `/git` factory with required application identity and optional LegacyFS/HTTP/observer defaults confined to that subpath; verify tests cover custom composition, documented defaults and absence of exported singletons.
+- [x] 4.2 Implement sandbox reset and worktree read/write/make-directory operations; verify tests cover exact reset ordering, repeated reset, nullable reads, direct UTF-8 overwrite without implicit parents and recursive directory creation.
+- [x] 4.3 Implement delegation of every core primitive plus `listWorkFiles()` and `logPath()` through the internal structural-port seam; verify results/errors and configuration pass through unchanged and an app-style extended port is satisfied without importing its class.
+- [x] 4.4 Add end-to-end composition tests with the real local Smart HTTP fixture and a Node-backed LegacyFS fake; verify clone/sync, divergent retry/conflict behavior and repository integrity, and complete README composition examples, prerequisites and the explicit on-device gate.
+
+## 5. Integrated package gate and publication stop
+
+- [x] 5.1 Run the full package gate (`build`, `test`, `lint`, `pretty`, `typecheck`) and strict OpenSpec validation; verify every command exits 0 and record actual pure/filesystem/composition/integration test counts under “Validation evidence”.
+- [x] 5.2 Import the built pure root under plain Node without Expo mocks and inspect all built subpaths; verify exports/declarations, root Expo freedom and absence of Angular, SecureStore, application logger or PAL imports.
+- [x] 5.3 Create and inspect the `0.1.0` tarball with `pnpm pack`; verify normalized internal versions, Expo peer range, entry-point files, absence of tests/fixtures/real secrets, and record the checksum under “Validation evidence”.
+- [x] 5.4 Review the complete diff/status and record final evidence; verify only intended `git-expo` and workspace metadata files changed, Inku Kami is untouched, no commit/publication/native build occurred, and stop for separate approval.
+
+## Validation evidence
+
+> **Consumer-driven reconciliation — synchronous/asynchronous factory overloads.** A coordinated-consumer design issue required a backward-compatible reconciliation before Inku Kami integration: the integration design needs a **synchronous per-mount `useValue`** inside `mountOptions()`, with LegacyFS already statically imported by the consumer. `createExpoFsClient` and `createExpoGitPort` were previously always `async` solely because they lazily imported Expo when `legacyFs` was omitted. Both now use **TypeScript overload signatures over a shared synchronous builder**: supplying a **required** `legacyFs` returns a direct `ExpoFsClient`/`ExpoGitPort` (no `Promise`); omitting it retains the lazy-import `Promise` behavior (`defaults.loadLegacyFs` stays async). `await` accepts a direct value, so all existing `await` callers keep working; no static Expo import was added and the pure root is unchanged. The capability specs do not mandate async and were not weakened. Tasks **3.1–3.3, 4.1 and 5.1–5.4 were reopened** for re-verification against this change; focused compile-time + runtime overload tests were added (see design.md decision 6). A minimal `@internal defaults.loadLegacyFs` test seam was added to `/fs` (mirroring `/git`) so the omitted-path lazy default is deterministically testable under bare Node.
+
+> **Documentation-precision pass (no runtime change).** Two review precisions were applied to documentation only (JSDoc, README Public API, design.md decision 6); runtime behavior is unchanged. (1) Documented the inherent **static-versus-runtime overload corner**: the returned type follows the *static* options type while dispatch checks `legacyFs` at *runtime*, so a wide-typed `ExpoFsClientOptions`/`ExpoGitPortOptions` variable containing `legacyFs` may be typed as `Promise` yet return a direct value — `.then()` on such a wide-typed call is unsafe; consumers should use object literals or the exported `...OptionsWithLegacyFs` annotations for synchronous calls, or simply `await` (safe for both branches). (2) Stopped conflating the built-in default loader with the optional `@internal` override: the Expo default LegacyFS loader is the internal `defaultLegacyFsLoader`, overridable through the `@internal defaults.loadLegacyFs` test seam (likewise `/fs`). Tasks **3.3 and 5.1–5.4 were reopened** for re-verification (JSDoc/declarations and README affect packed output); no implementation task was reopened because runtime is unchanged.
+
+Recorded during apply (local phase only; no publication, no commit, no native build). All gate/pack/inspection results below were re-run fresh under the final standalone registry `~58.0.16` devDependency (the earlier `link:` approach was rejected and fully replaced).
+
+> **Lockfile note — `sax` correction explicitly accepted by user.** The devDependency is the standalone registry range `"expo-file-system": "~58.0.16"` (peer range `^58.0.0` unchanged), installed with the workspace's normal `autoInstallPeers=true` (no global config change, no `link:`). The install edits exactly one pre-existing lockfile entry, which the user explicitly reviewed and accepted: the `sax@1.4.1` snapshot loses its `optional: true` flag (`optional: true` → `{}`) because the additive Expo/React-Native peer tree adds `xml2js@0.6.0`, which depends on `sax` non-optionally (the baseline had only the optional `needle@3.3.1` dependent). **User acceptance recorded:** the `sax@1.4.1` metadata correction (`optional: true` → `{}`) is approved with no version drift. Verified against the pre-git-expo backup (`/tmp/pnpm-lock.backup.yaml`): diff = **2 removed/changed original lines** (exactly the accepted `sax` correction) + **3162 additive lines** (git-expo importer + Expo peer tree); no other pre-existing entry is modified and there is no version drift. `pnpm install --frozen-lockfile` re-run and passes (exit 0). Resolved `expo-file-system` is `58.0.18` (satisfies `~58.0.16`; latest SDK-58 patch).
+
+### Package gate (task 5.1) — all exit 0 (re-run fresh after the documentation-precision pass; doc-only, runtime unchanged)
+
+Run from `libs/git-expo` via `pnpm run <script>` (frozen install run from `js-libs` root):
+
+- `pnpm install --frozen-lockfile` (js-libs root): exit 0 — lockfile consistent.
+- `build` (tsup, 3 entries): exit 0 → `dist/index.js`, `dist/fs.js`, `dist/git.js` + `.d.ts` + 2 shared chunks (rebuilt after the prettier fix so `dist/` matches final source).
+- `typecheck` (`tsc --noEmit`): exit 0 (re-confirmed after the prettier fix).
+- `lint` (eslint): exit 0.
+- `pretty` (prettier --check): exit 0 (after `pretty-fix` reformatted `git.ts`/`git.spec.ts`).
+- `test` (vitest run): exit 0 — **72 tests, 7 files** (64 pre-existing + 8 new overload-contract tests).
+- `test:integration` (vitest run src/integration): exit 0 — **6 tests, 2 files** (subset of the 72; these now build the port through the **synchronous** overload because `makeExpoRepo` injects `legacyFs`).
+- `pnpm exec openspec validate lot-2-git-expo --strict`: exit 0 — "Change 'lot-2-git-expo' is valid".
+
+The documentation-precision pass changed only JSDoc comments, README and design.md (no runtime code); the full gate was re-run and stayed green (build/typecheck/lint/pretty exit 0, **72/72 tests**, strict OpenSpec valid), and a bare-Node built-artifact check confirmed the sync/async overload runtime behavior is byte-for-byte intact (sync returns direct values, omitted returns Promises, distinct ports).
+
+### Test counts (task 5.1)
+
+- Pure root helpers + path factory: **23** (`paths.spec.ts` 16 + `fs-helpers.spec.ts` 7).
+- Filesystem (`/fs` client, fake LegacyFS): **21** (`fs.spec.ts` 17 pre-existing + 4 new overload-contract).
+- Composition (`/git` port, structural-port seam): **18** (`git.spec.ts` 14 pre-existing + 4 new overload-contract).
+- README runnable examples: **4** (`readme-examples.spec.ts`).
+- Integration (real local Smart HTTP fixture + Node-backed LegacyFS fake): **6** (`integration/roundtrip.spec.ts` 3 + `integration/divergent.spec.ts` 3).
+- Total: **72** across **7** files, all passing.
+
+The 8 new overload-contract tests (compile-time + runtime) prove: the injected-LegacyFS call returns a direct `ExpoFsClient`/`ExpoGitPort` (assignable to the direct type at compile time; `not.toBeInstanceOf(Promise)` at runtime); all methods are present and the fs/worktree methods work; two calls create distinct clients/ports; the omitted-LegacyFS path returns a `Promise` and lazily invokes the default loader only on invocation; and providing `legacyFs` never invokes the lazy loader.
+
+### Built-entry inspection (task 5.2) — fresh
+
+- Bare-Node `import()` of `dist/index.js`, `dist/fs.js`, `dist/git.js`: all three load with no Expo mock. Root exports `createPaths, decodeUriPath, parentDir, toFsError, toStats`; `/fs` exports `createExpoFsClient`; `/git` exports `composeExpoGitPort, createExpoGitPort`.
+- Root Expo freedom: `dist/index.js` imports only its pure shared chunk (`chunk-IXX7EAO2.js`), which has **0** `expo-file-system` references and **0** imports of its own. Expo references appear only in the `/fs`/`/git` chunk graph (lazy `import('expo-file-system/legacy')` default).
+- Forbidden-import scan across all `dist/` files and `src/` + `package.json`: **0** matches for `@angular`, `angular`, `SecureStore`, `expo-secure-store`, `ConnectionInfo`, `domain/logger`, and `PAL` (word-boundary). `logError` appears **once**, only inside a negative guard assertion in `readme-examples.spec.ts` (`expect(source).not.toMatch(/domain\/logger|logError|.../)`) — never as an import. `inku-kami` appears **0** times in implementation files or the manifest.
+- Declarations present: `dist/index.d.ts`, `dist/fs.d.ts`, `dist/git.d.ts`; all `exports` map targets exist. The shipped declarations carry the overload signatures: `createExpoFsClient(options: ExpoFsClientOptionsWithLegacyFs): ExpoFsClient` / `(options: ExpoFsClientOptions): Promise<ExpoFsClient>` and `createExpoGitPort(options: ExpoGitPortOptionsWithLegacyFs): ExpoGitPort` / `(options: ExpoGitPortOptions): Promise<ExpoGitPort>`, and export the new `ExpoFsClientOptionsWithLegacyFs`/`ExpoGitPortOptionsWithLegacyFs`/`ExpoFsClientDefaults` types.
+- Built-artifact overload runtime proof (bare Node against `dist/`): injected-LegacyFS `createExpoFsClient`/`createExpoGitPort` return direct objects (`instanceof Promise` = **false**) with working methods (fs read/write round trip, git `writeWorkFile`/`readWorkFile` round trip); the omitted-LegacyFS calls return `Promise` (`instanceof Promise` = **true**) and resolve to working clients/ports via the injected `defaults` seam; two sync calls create distinct ports. No static Expo import exists in `src/fs.ts`/`src/git.ts` (scan = **0**), and the pure root chunk is unchanged (`chunk-IXX7EAO2.js`, expo=0/react-native=0/imports=0).
+
+### Tarball (task 5.3) — latest (post documentation-precision pass)
+
+- `pnpm pack --pack-destination /tmp/git-expo-pack-doc` → `anthonypena-git-expo-0.1.0.tgz` (**24 032 bytes**).
+- SHA-256: `5a5db94002883212ae2745fa2e0aaa6cd0636a5306c129afb5c7438bc4139743`.
+- (Supersedes the post-overload tarball `419a6431…`/23 269 bytes; the size grew because the added JSDoc now ships in the `.d.ts` declarations and the README corner guidance is packed. The packed `README.md` carries the static-versus-runtime corner guidance and the shipped `.d.ts` carries the de-conflated default-loader docs.)
+- Packed manifest (`package/package.json`) scans: `link:` = **0**, `inku-kami` = **0**, `../../../` = **0** — no consumer-specific path or link leaks into packed metadata.
+- Packed manifest deps: internal runtime deps normalized (`@anthonypena/git-core` `0.1.1`, `@anthonypena/git-isomorphic` `0.1.0`); Expo **peer** range `expo-file-system` `^58.0.0`; Expo **dev**Dependency `~58.0.16` (standalone registry range); entry points `.`/`./fs`/`./git`/`./package.json` all present.
+- Contents: only `dist/` (js + d.ts + maps), `LICENSE`, `package.json`, `README.md`. **0** test/fixture/spec files; **no** credential/secret material.
+
+### Final review (task 5.4) — performed and recorded; stopped at the approval gate
+
+- `git status` / `git diff` in `js-libs` (HEAD unchanged at `c0cc769`): this session's work is exactly **`libs/git-expo/`** (new untracked package) + **`pnpm-lock.yaml`** (modified). The lockfile diff against the pre-git-expo baseline is the accepted `sax` correction (2 lines) plus purely additive entries (3162 lines: git-expo importer + Expo peer tree).
+- Pre-existing/prior-lot changes are preserved untouched and are **not** from this session: the `git-core` `fix-git-sync-push-retry` archive + `git-workflows` spec edit, the `libs/git-isomorphic/` package (lot-1), and the prior lot-1 lockfile entries (the baseline backup already differs from HEAD by those lot-1 additions).
+- Inku Kami: **I made no changes to Inku Kami** — every write this session targeted `js-libs/libs/git-expo/` (and `/tmp` scratch); `js-libs` and `inku-kami` are sibling projects with separate toolchains (pnpm vs npm). For accuracy: the Inku Kami working tree currently contains the **user's own separate in-progress integration work** (a `lot-2-git-adapters-integration/` OpenSpec changeset created 2026-12-26, removal of the old `src/infrastructure/git/` files on 2026-12-27 ~13:04, and modified domain/workflow files) that I did not create, modify or delete. An earlier "Inku Kami untouched" note in this file was imprecise (a `2>/dev/null`-masked check) and is corrected here.
+- No commit (HEAD unchanged at `c0cc769`), no push, no publication (`pnpm pack` produced a local tarball for inspection only), no native build, no Inku Kami integration started by me.
+- `dist/` and `node_modules/` are covered by the root `.gitignore`; no stray files created.
+- The documentation-precision pass (static-versus-runtime corner + default-loader/override de-conflation) is included in this review: it changed only JSDoc/README/design.md, added no dependencies (lockfile still shows only the accepted `sax` correction versus baseline), and the full gate + bare-Node inspection + `pnpm pack` were re-run, producing the latest tarball SHA-256 `5a5db94002883212ae2745fa2e0aaa6cd0636a5306c129afb5c7438bc4139743` recorded above.
+- **Status: local package phase complete and evidenced. Stopped at the mandatory approval gate.** Publication, Inku Kami integration, on-device validation and archiving all require separate explicit approval (see "Workflow follow-up").
+
+## Workflow follow-up
+
+- Obtain separate explicit approval before publishing `@anthonypena/git-expo@0.1.0`; publish only after `git-isomorphic` in dependency order.
+- Validate all three packages together in Inku Kami through local links before any registry pinning.
+- Require the full application gate, APK build and manual clone/sync smoke test on device before deleting the old adapter or archiving the lot-2 integration.

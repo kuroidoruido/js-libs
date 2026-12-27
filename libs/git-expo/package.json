@@ -1,0 +1,78 @@
+{
+  "name": "@anthonypena/git-expo",
+  "version": "0.1.0",
+  "description": "Expo filesystem client and composed Git port for @anthonypena/git-core, with injectable Expo boundaries.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kuroidoruido/js-libs.git",
+    "directory": "libs/git-expo"
+  },
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./fs": {
+      "types": "./dist/fs.d.ts",
+      "default": "./dist/fs.js"
+    },
+    "./git": {
+      "types": "./dist/git.d.ts",
+      "default": "./dist/git.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "private": true,
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "test:integration": "vitest run src/integration",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --ext ts,tsx,js,tsx src",
+    "lint-fix": "pnpm lint --fix",
+    "pretty": "prettier . --check",
+    "pretty-fix": "prettier . --write",
+    "openspec": "openspec"
+  },
+  "keywords": [
+    "git",
+    "expo",
+    "isomorphic-git",
+    "local-first"
+  ],
+  "author": "Anthony Pena",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthonypena/git-core": "workspace:*",
+    "@anthonypena/git-isomorphic": "workspace:*",
+    "buffer": "^6.0.3",
+    "isomorphic-git": "^1.45.3"
+  },
+  "peerDependencies": {
+    "expo-file-system": "^58.0.0"
+  },
+  "devDependencies": {
+    "@anthonypena/eslint-plugin": "workspace:*",
+    "@anthonypena/prettier-config": "workspace:*",
+    "@anthonypena/tsconfig": "workspace:*",
+    "@anthonypena/tsup-config": "workspace:*",
+    "@fission-ai/openspec": "~2.3.0",
+    "@types/node": "^20.12.5",
+    "eslint": "catalog:",
+    "expo-file-system": "~58.0.16",
+    "prettier": "catalog:",
+    "tsup": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "prettier": "@anthonypena/prettier-config"
+}

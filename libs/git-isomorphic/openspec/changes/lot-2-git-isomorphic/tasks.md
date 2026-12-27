@@ -1,0 +1,100 @@
+# Tasks
+
+## 1. Package scaffold
+
+- [x] 1.1 Create the `@anthonypena/git-isomorphic@0.1.0` ESM manifest with root exports, build/test/typecheck/lint/pretty/OpenSpec scripts, limited runtime dependencies and the shared local tooling; verify `pnpm install` succeeds and the existing local OpenSpec root remains usable.
+- [x] 1.2 Add strict TypeScript, tsup, Vitest, ESLint and Prettier configuration plus the public entry point; verify typecheck and build succeed with shared `@anthonypena/*` imports externalized.
+- [x] 1.3 Create the README skeleton with experimental `0.1.0` status, npm/local installation, limits, validation commands and local OpenSpec location; verify required headings and documented scripts match the manifest.
+
+## 2. Primitive port factory
+
+- [x] 2.1 Implement the structural filesystem/HTTP types, factory options and central operation wrapper with injected `dir`, `gitdir`, default remote and per-call overrides; verify mocked tests cover custom identity, every primitive's `dir`+`gitdir`, and remote override behavior.
+- [x] 2.2 Implement the core remote, repository, ref, checkout and branch primitives; verify ported tests cover protocol v1, single-branch fetch, omitted/explicit tags, auth callbacks, symbolic/force ref writes, forced checkout and nullable lookups.
+- [x] 2.3 Implement history, path-filtered history, worktree listing, status and commit primitives; verify ported tests cover newest-first mapping, milliseconds, trimmed messages, prefix normalization, empty-prefix omission and repository-relative files.
+- [x] 2.4 Complete README factory/configuration and primitive API documentation with a runnable fake-filesystem/HTTP example; verify the example typechecks or runs and contains no Inku Kami default.
+
+## 3. Error mapping and HTTP diagnostics
+
+- [x] 3.1 Implement the package-owned raw-error mapper targeting `git-core` `GitError`; verify tests cover auth/not-found/network/internal mapping, message/cause preservation, structured `PushRejectedError` and `GitPushError` payloads, unexpected failures, and classification by the corrected core retry mapper.
+- [x] 3.2 Implement the injectable traced HTTP wrapper with explicit `Buffer` import and sanitized diagnostics; verify ported tests cover completion-only entries, bounded previews, unrelated passthrough, sync/async bodies, early return and credential redaction.
+- [x] 3.3 Document error outcomes, HTTP diagnostics, credential limits and remaining consumer runtime prerequisites in README; verify examples run and source/manifests contain no application logger or forbidden runtime import.
+
+## 4. Real Node interoperability
+
+- [x] 4.1 Add a disposable local Smart HTTP remote fixture with temporary repositories, ephemeral localhost port and guaranteed cleanup; verify it starts/stops without external network or developer credentials and document the system Git prerequisite.
+- [x] 4.2 Add real clone/fetch/push round-trip integration tests through the package and `git-core`; verify the remote receives the pushed commit and local/remote refs remain consistent.
+- [x] 4.3 Add real divergent-history, rebase-conflict and remote-advance retry integration tests; verify expected success or conflict outcomes, structured rejection classification and repository integrity, and update README with the integration-test command and limits.
+
+## 5. Integrated package gate and publication stop
+
+- [x] 5.1 Run the full package gate (`build`, `test`, `lint`, `pretty`, `typecheck`) and strict OpenSpec validation; verify every command exits 0 and record actual mocked/integration test counts under “Validation evidence”.
+- [x] 5.2 Run a plain-Node import smoke test against built ESM with fake filesystem/HTTP clients; verify root exports, declarations and absence of Angular, Expo, React Native or application-module imports.
+- [x] 5.3 Create and inspect the `0.1.0` tarball with `pnpm pack`; verify normalized dependency versions, manifest/exports, ESM/declarations, absence of tests/fixtures/real secrets, and record the checksum under “Validation evidence”.
+- [x] 5.4 Review the complete diff/status and record final evidence; verify only intended `git-isomorphic` and workspace metadata files changed, Inku Kami is untouched, no commit/publication occurred, and stop for separate approval.
+
+## Validation evidence
+
+Recorded during apply on 2026-12-26/27 (UTC). Gate commands run from the `js-libs` workspace root; OpenSpec commands from the package directory. Counts and checksums below are from the final re-run after the independent-verification corrections.
+
+### Corrections after independent verification
+
+Five warnings were resolved by reopening the affected tasks and re-completing them only after verification:
+
+1. **Credential confidentiality (strict delta kept, not narrowed).** The port boundary now passes BOTH the supplied username and the password/token as redaction secrets (`secretsOf` in `src/port.ts`, empty values filtered) instead of only the password. `src/port.spec.ts` proves serialized failure diagnostics contain neither value while auth callbacks still receive the exact caller-supplied credentials. README credential limits now state the strict boundary and scope it precisely to this package's own diagnostics (core workflow diagnostics are governed by core's own contract, not redefined here).
+2. **`sanitizeUrl` fails closed** (`src/http-traced.ts`): unparseable input becomes `[redacted-url]`; relative/protocol-relative URLs are resolved against a dummy origin and only their redacted path+query are kept — the original sensitive string is never echoed after a parse failure. Malformed, relative-query and protocol-relative-userinfo tests in `src/http-traced.spec.ts`; fallback documented in README.
+3. **Real `AsyncIterableIterator` traced body** (`traceBody` in `src/http-traced.ts`): direct `next()`, `[Symbol.asyncIterator]()` returning itself, `return()`/`throw()` forward their arguments and the underlying results, the double cast is removed, and a completion latch prevents duplicate entries on repeated post-completion `next()`. New tests: direct-next, nondefault-return (async + sync), repeated-completion latch, throw forwarding and fallback.
+4. **Failure-atomic, retryable fixture cleanup** (`src/integration/smart-http-fixture.ts`): spawned CGI children are tracked and terminated on stop (SIGTERM, 5 s timeout then SIGKILL); `stopped` latches only after a fully successful cleanup; every step is attempted with failures aggregated into an `AggregateError`; both integration `afterEach` hooks use `Promise.allSettled` so fixture and work-root cleanup both run. Failure-injection coverage in `src/integration/cleanup.spec.ts` (remove-root, server-close, kill-child with a hung child) proves aggregation, retryability, and that no process or temporary directory is left behind.
+5. **Strengthened real conflict test** (`src/integration/divergent.spec.ts`): captures the pre-pull local OID, proves it remains readable via `log(localOid)`, asserts the observed branch/ref and index/worktree state (clean at the remote tip for this isomorphic-git version), and demonstrates a clean abort (forced checkout) plus a restore/retry path via the captured OID.
+
+Review suggestions also addressed: README now says `dir`+`gitdir` on every repository-local primitive and clarifies HTTP-only `listServerRefs`; `src/port.spec.ts` adds rejected `currentBranch()` and `resolveRef()` tests; the final-status evidence below was refreshed with fresh git and registry facts.
+
+A targeted re-review found three remaining edge-case warnings, resolved the same way (reopen, fix, re-verify):
+
+6. **URL fail-closed fallback tightened** (`src/http-traced.ts`): the dummy-origin parsing fallback is removed entirely — every non-absolute or unparseable input now returns `[redacted-url]` with no rawUrl fallback, because real isomorphic-git request URLs are absolute. `src/http-traced.spec.ts` adds clean relative and clean protocol-relative cases alongside the sensitive/malformed ones; README aligned.
+7. **Early-termination latch** (`traceBody` in `src/http-traced.ts`): termination is latched when `return()`/`throw()` BEGINS, before delegating, so `return()`→`next()` and `throw()`→`next()` can never emit a late completion entry — including when the underlying method rethrows. Arguments and underlying results/errors are still forwarded unchanged. New tests use real async generators for both sequences; the repeated-post-completion latch tests are retained.
+8. **CGI cleanup race and safety net** (`src/integration/smart-http-fixture.ts`): stop() now sets a `stopping` flag (handlers check it before spawning), quiesces the server, terminates current children, drains pending handlers with a bounded wait (children are killed first so handlers cannot deadlock it), then re-checks and terminates late-registered children before root removal and latching. Test-only `delaySpawn` hook ('before-check'/'after-check') plus `activeHandlers`/`spawnedChildren` counters give deterministic coverage in `src/integration/cleanup.spec.ts`: the quiesce flag prevents spawns, and the safety net terminates a child that registers late. `cleanup.spec.ts` also gained a tracked afterEach teardown so an assertion failure cannot leak servers, children or temp roots; the roundtrip/divergent `Promise.allSettled` hooks are preserved.
+9. **README overclaim fixed**: the `dir`/`gitdir` option bullet (and the matching `src/port.ts` option docs) now claim both directories only for repository-local primitives, with HTTP-only `listServerRefs` exempted consistently.
+
+A final test-evidence review found the delayed-spawn cleanup tests still relied on fixed sleeps (300 ms fixture / 150 ms test). Replaced with explicit deferred phase handshakes — no sleeps, no polling:
+
+10. **Deterministic phase handshakes** (`src/integration/smart-http-fixture.ts`): new test-only `PhaseGate` class and `hooks` option exposing `beforeQuiesceCheck` (handler pause before the quiesce check), `afterQuiesceCheck` (handler pause after it), `afterFirstKillPass` (stop() pause after the first kill pass) and `afterChildRegistered` (signal immediately after `children.add(tracked)`). The fixed `SPAWN_DELAY_MS`/`delaySpawn` mechanism is removed. `src/integration/cleanup.spec.ts` rewrote both race tests as pure handshakes: the before-check test waits for `beforeQuiesceCheck.reached`, starts stop() (stopping set synchronously), then releases the handler and proves `spawnedChildren === 0` with completed cleanup; the late-child test waits for `afterQuiesceCheck.reached`, starts stop(), waits for `afterFirstKillPass.reached` while stop is paused, releases the handler, waits for `afterChildRegistered.reached`, and only then releases stop to drain/re-check/kill — proving `spawnedChildren === 1`, `activeChildren === 0`, `activeHandlers === 0` and root removal. The kill-child test now also uses the `afterChildRegistered` handshake instead of polling. **Stability evidence: 10 consecutive cleanup-suite runs, 10/10 exit 0 (6/6 tests each).** All hooks are fixture/test-local; no public package API or spec change.
+
+### 5.1 Package gate and strict OpenSpec validation (final re-run)
+
+- `pnpm --filter @anthonypena/git-isomorphic build` — exit 0 (tsup ESM `dist/index.js` + `dist/index.d.ts`; `@anthonypena/*`, `isomorphic-git` and `buffer` imports externalized).
+- `pnpm --filter @anthonypena/git-isomorphic test` — exit 0, 7 files / 63 tests: 52 mocked characterization tests (`src/port.spec.ts` 18, `src/errors.spec.ts` 11, `src/http-traced.spec.ts` 21, `src/readme-example.spec.ts` 2) + 11 real local Smart HTTP integration tests (`src/integration/roundtrip.spec.ts` 2, `src/integration/divergent.spec.ts` 3, `src/integration/cleanup.spec.ts` 6).
+- `pnpm --filter @anthonypena/git-isomorphic typecheck` — exit 0 (`tsc --noEmit`, strict; spec and fixture files included).
+- `pnpm --filter @anthonypena/git-isomorphic lint` — exit 0.
+- `pnpm --filter @anthonypena/git-isomorphic pretty` — exit 0.
+- `pnpm exec openspec validate lot-2-git-isomorphic --strict` — exit 0, "Change 'lot-2-git-isomorphic' is valid".
+
+### 5.2 Plain-Node built-ESM smoke test (re-verified after corrections)
+
+- `node scripts/smoke-node.mjs` (plain Node v26.11.1, no test runner, after `pnpm build`) — exit 0, "smoke ok: root exports, declarations, plain-Node fake-client composition, no forbidden imports".
+- Verified root exports `createGitPort` / `createTracedHttp` / `toGitError`, declarations in `dist/index.d.ts`, and a live fake-filesystem/HTTP composition (`resolveRefOrNull` → `null`, `toGitError` 403 → `auth`).
+- Built-output import allowlist holds: `dist/index.js` imports only `@anthonypena/git-core`, `buffer` and `isomorphic-git`; no Angular, Expo, React Native or application-module reference in `dist/index.js` or `dist/index.d.ts`.
+
+### 5.3 Tarball creation and inspection (final re-run)
+
+- `pnpm pack` (package directory) — produced `anthonypena-git-isomorphic-0.1.0.tgz` (17 693 bytes).
+- **SHA-256:** `38d9fc871eb0e28d3fd76aee70c7dd8529da7bbb82da73c72d7fc742f131adf8` (tarball removed after inspection; regenerable with `pnpm pack`). Re-verified after the handshake rework: the checksum is intentionally unchanged because that round touched only `src/integration/*` test files, which `files: ["dist"]` excludes — packed inputs (dist sources, manifest, README, LICENSE) were byte-identical (confirmed by mtime and content checks; dist contains the termination latch and no test hooks).
+- Contents: `package/dist/index.js`, `package/dist/index.js.map`, `package/dist/index.d.ts`, `package/package.json`, `package/README.md`, `package/LICENSE` (workspace-root MIT, auto-included by pnpm) — no `src/`, no spec/fixture/integration/script files, no `openspec/`.
+- Normalized dependency versions in the packed manifest: `@anthonypena/git-core` `0.1.1` (exact registry version, no `workspace:` range), `buffer` `^6.0.3`, `isomorphic-git` `^1.45.3`; devDependencies normalized from `workspace:`/`catalog:` ranges.
+- Manifest/exports intact: `type: module`, `types: dist/index.d.ts`, root export map (`types` + `default` → `dist/index.js`), `files: ["dist"]`, version `0.1.0`.
+- ESM + declarations present in the tarball; secret scan found no credential material (only the intentional `FAKE_TOKEN_NOT_A_SECRET` documentation placeholder, same convention as `@anthonypena/git-core`'s README).
+
+### 5.4 Final diff/status review (refreshed; mandatory stop)
+
+- Final gate re-run on the finished state (after the handshake rework): `build`, `test` (7 files / 63 tests), `typecheck`, `lint`, `pretty` all exit 0; the cleanup suite additionally passed 10 consecutive dedicated runs (10/10, 6/6 tests each) proving the phase handshakes are stable; `openspec validate lot-2-git-isomorphic --strict` exit 0 ("valid"); `node scripts/smoke-node.mjs` exit 0.
+- Fresh git facts: HEAD is `c0cc7694a29eb7345a97ceefea67f0c07bcfc1ca` "fix(git-core): retry sync after remote advance" (the coordinated git-core corrective commit); this apply created no commits. Registry verified via `npm view @anthonypena/git-core versions`: `0.0.0-stage`, `0.1.0`, `0.1.1` are published (latest `0.1.1`), published through the repo's CI "Auto publish" workflow (`.github/workflows/main.yml` runs `pnpm run publish-new-packages` with `NPM_PUBLISH_TOKEN`); this apply published nothing.
+- Workspace status (fresh): this apply changed only the new `libs/git-isomorphic/` package plus `pnpm-lock.yaml` (additive only: new importer + `isomorphic-git@1.45.16` and its 10 transitive dependencies; zero package keys removed, no existing importer modified; `@anthonypena/git-core` tests still pass 73/73 and its OpenSpec 2.3.0 tooling is intact).
+- Pre-existing work preserved untouched: the uncommitted git-core corrective archive state (archived change dir, deleted change dir, synced spec — all uncommitted working-tree changes that predate this apply), the untracked `libs/git-expo/` skeleton, and all pre-existing OpenSpec artifacts (proposal/spec/design/config unchanged; only `tasks.md` checkboxes and this evidence section were edited). Disclosed deviation: `.prettierignore` excludes `openspec/` so the pre-existing `openspec/config.yaml` stays byte-for-byte identical while the `pretty` gate passes; spec files are included in `typecheck` (stricter than the git-core mirror).
+- Inku Kami untouched by this apply: every operation on `/home/anthony/Projet/inku-kami` was read-only. Its working tree shows concurrent modifications from a separate session (its own `lot-2-git-adapters-integration` change); none were made or reverted here.
+- No commit, no push, no npm publication, no archive: the inspected tarball was deleted after recording its checksum; `node_modules/` and `dist/` remain gitignored.
+- **Stopped here for separate approval.** Remaining gates needing explicit approval: (1) publishing `@anthonypena/git-isomorphic@0.1.0` to npm, (2) letting `@anthonypena/git-expo` consume and validate against the local package, (3) the later Inku Kami integration change, and (4) reviewing/verifying/archiving this change.
+
+## Workflow follow-up
+
+- Obtain separate explicit approval before publishing `@anthonypena/git-isomorphic@0.1.0`.
+- Let `git-expo` validate against the local package before any publication; publish in dependency order after approval.
+- Review, verify and archive this change only after its package evidence is complete and the coordinated consumer plan remains satisfiable.

@@ -1,0 +1,6 @@
+dist
+node_modules
+coverage
+# Pre-existing OpenSpec artifacts are preserved byte-for-byte; the formatting
+# gate must not rewrite them.
+openspec
