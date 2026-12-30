@@ -1,6 +1,6 @@
 # @anthonypena/git-isomorphic
 
-**Experimental — version `0.1.0`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
+**Experimental — version `0.1.1`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
 
 Framework-independent [isomorphic-git](https://isomorphic-git.org/) primitives implementing the `@anthonypena/git-core` `GitPort`, plus generic worktree listing, path-filtered history, port-boundary error mapping and redacted HTTP diagnostics. Every repository identity (filesystem, HTTP client, `dir`, `gitdir`, default remote name, diagnostic namespace) is injected by the caller; nothing is hardcoded to an application.
 
@@ -140,8 +140,8 @@ This example runs in `src/readme-example.spec.ts`. Every value — filesystem, H
 
 Creates an `IsomorphicGitPort` — the `@anthonypena/git-core` `GitPort` plus `listWorkFiles()` and `logPath(ref, pathPrefix)`. No singleton is exported; composition and lifetime belong to the consumer. Options:
 
-- `fs` — a promises-style filesystem structurally compatible with isomorphic-git (`GitFsClient`; assignable to isomorphic-git's own `FsClient`, so Expo, Node or React Native filesystems compose without `as never` casts).
-- `http` — the HTTP client used by every remote operation, typically `createTracedHttp(...)` around a platform client.
+- `fs` — a promises-style filesystem structurally compatible with isomorphic-git (`GitFsClient`; assignable to isomorphic-git's own `FsClient`, so Expo, Node or React Native filesystems compose without `as never` casts). An optional `withDiagnosticSecrets(secrets)` seam returns an operation-scoped client for redacting filesystem diagnostics without shared mutable credential state.
+- `http` — the HTTP client used by every remote operation, typically `createTracedHttp(...)` around a platform client. The traced client exposes the same operation-scoped `withDiagnosticSecrets(secrets)` seam.
 - `dir` / `gitdir` — the worktree and Git directories passed to every **repository-local** isomorphic-git call (omitting `gitdir` silently reads `dir/.git`); `listServerRefs` is HTTP-only and takes neither.
 - `remoteName` — the default remote; per-call `{ remoteName }` options on `addRemote`, `fetch` and `push` override it for that operation only.
 - `namespace` / `diagnostics?` — the diagnostic namespace and optional observer receiving one sanitized error entry per failed operation.
@@ -157,7 +157,7 @@ Authentication callbacks return exactly the caller-supplied username and passwor
 
 ### `createTracedHttp(options)`
 
-Wraps a supplied HTTP client (`{ http, namespace, diagnostics? }`) and emits one structured diagnostic entry — URL, status, byte count and a body preview bounded to 120 latin1 characters — after a ref advertisement (`info/refs`) or upload-pack POST completes. Unrelated requests pass through unchanged, sync and async bodies are both adapted, and an early-terminated body delegates `return()` (forwarding its argument and the underlying result) without emitting a completion entry; a completion latch prevents duplicate entries when `next()` is called again after completion. The traced body is a real `AsyncIterableIterator` (direct `next()`, `[Symbol.asyncIterator]()`, forwarded `return()`/`throw()`). URL userinfo and sensitive query values are removed, authentication headers are never logged, and `Buffer` is imported explicitly from `buffer`. URLs fail closed: real isomorphic-git request URLs are absolute, so any input that is not absolute or cannot be parsed is replaced with `[redacted-url]` rather than echoed — there is no raw-URL fallback.
+Wraps a supplied HTTP client (`{ http, namespace, diagnostics? }`) and returns a `TracedHttpClient`. It emits one structured diagnostic entry — URL, status, byte count and a body preview bounded to 120 latin1 characters — after a ref advertisement (`info/refs`) or upload-pack POST completes. `withDiagnosticSecrets(secrets)` returns a lightweight scoped client whose URL, error and body-preview diagnostics redact those values; `createGitPort` applies this scope automatically for each credential-bearing operation, so concurrent operations do not share secrets. Unrelated requests pass through unchanged, sync and async bodies are both adapted, and an early-terminated body delegates `return()` (forwarding its argument and the underlying result) without emitting a completion entry; a completion latch prevents duplicate entries when `next()` is called again after completion. The traced body is a real `AsyncIterableIterator` (direct `next()`, `[Symbol.asyncIterator]()`, forwarded `return()`/`throw()`). URL userinfo and sensitive query values are removed, authentication headers are never logged, and `Buffer` is imported explicitly from `buffer`. URLs fail closed: real isomorphic-git request URLs are absolute, so any input that is not absolute or cannot be parsed is replaced with `[redacted-url]` rather than echoed — there is no raw-URL fallback.
 
 ### `toGitError(err)`
 
@@ -165,7 +165,7 @@ Maps a raw isomorphic-git/filesystem/network failure onto a `git-core` `GitError
 
 ### Structural types
 
-`GitFsClient`, `GitFsFunction`, `GitPortFactoryOptions`, `IsomorphicGitPort`, `TracedHttpOptions` and the re-exported isomorphic-git HTTP types `HttpClient`, `GitHttpRequest` and `GitHttpResponse` are exported from the package root.
+`GitFsClient`, `GitFsFunction`, `GitPortFactoryOptions`, `IsomorphicGitPort`, `TracedHttpOptions`, `TracedHttpClient` and the re-exported isomorphic-git HTTP types `HttpClient`, `GitHttpRequest` and `GitHttpResponse` are exported from the package root.
 
 ## Errors
 
@@ -173,8 +173,9 @@ Maps a raw isomorphic-git/filesystem/network failure onto a `git-core` `GitError
 
 Every primitive runs through one operation wrapper: a raw isomorphic-git, filesystem or network failure is converted exactly once into a `git-core` `GitError` with a stable `kind`, the raw `message` and the raw error preserved as `cause`:
 
-- a message matching `/conflict/i` (for example a cherry-pick merge conflict) maps to `conflict`, winning over any status-based mapping;
-- HTTP 401/403 (in `data.statusCode` or `code`) map to `auth`, 404 to `not-found`, any other numeric status to `network`;
+- HTTP 401/403 (in `data.statusCode` or `code`) always map to `auth`, even when the message mentions a conflict;
+- a message matching `/conflict/i` (for example a cherry-pick merge conflict) maps to `conflict`, winning over non-auth status-based mappings;
+- 404 maps to `not-found`, any other numeric status to `network`;
 - recognized transport failure messages (`Network request failed`, `Failed to fetch`, `ECONN…`, `ENOTFOUND`, `EAI_AGAIN`) map to `network`;
 - everything else maps to `internal`.
 
@@ -252,7 +253,8 @@ Unrelated requests and missing bodies pass through unchanged; sync and async bod
 
 - Credentials are supplied only to the requested authentication callback, which returns exactly the caller-supplied username and password for that operation.
 - Credential values are never logged or persisted. Emitted diagnostics contain no credential value: **both** the supplied username and the password/token are passed as redaction secrets, so serialized failure diagnostics contain neither value (empty values are filtered out), URL userinfo and sensitive query values (`token`, `password`, `secret`, `authorization`, `credential`, `key`, `sig`) are removed or replaced with `[redacted]`, and authentication headers are never inspected. At most a boolean token-presence flag survives sanitization.
-- Scope note: this guarantee covers the diagnostics this package emits (port failure entries and HTTP trace entries). Workflow diagnostics emitted by `@anthonypena/git-core` itself are governed by core's own contract and are not redefined here.
+- For each credential-bearing operation, the port creates operation-scoped filesystem and HTTP clients when those clients expose `withDiagnosticSecrets`. This redacts filesystem error messages/paths and HTTP response previews as well as the port's own failure entry, without a mutable global secret or cross-talk between concurrent operations. The scoped clients share the underlying I/O and are temporary operation fixtures, not credential storage.
+- Scope note: this guarantee covers the diagnostics this package emits (port failure entries, scoped filesystem entries and HTTP trace entries). Workflow diagnostics emitted by `@anthonypena/git-core` itself are governed by core's own contract and are not redefined here.
 - Secure credential storage remains a consumer responsibility.
 
 ### Consumer runtime prerequisites
@@ -285,13 +287,16 @@ From the `js-libs` workspace root:
 ```bash
 pnpm --filter @anthonypena/git-isomorphic build
 pnpm --filter @anthonypena/git-isomorphic test
+pnpm --filter @anthonypena/git-isomorphic test:node
 pnpm --filter @anthonypena/git-isomorphic test:integration
 pnpm --filter @anthonypena/git-isomorphic typecheck
 pnpm --filter @anthonypena/git-isomorphic lint
 pnpm --filter @anthonypena/git-isomorphic pretty
 ```
 
-`test` runs the mocked characterization tests and the real local Smart HTTP integration tests; `test:integration` runs only the integration layer (`vitest run src/integration`).
+`test` runs the mocked characterization tests and the real local Smart HTTP integration tests, then `test:node`, which rebuilds and executes `scripts/smoke-node.mjs` against the built ESM and declarations in plain Node. `test:integration` runs only the integration layer (`vitest run src/integration`).
+
+The stdin regression suite uses Vitest `describe.each` to run all five cases 10 times (**50 tests**), with isolated fixtures and cleanup for every repetition. This is a native test declaration, not a shell loop or Vitest retry flag. The plain-Node smoke is a permanent default-test gate; run it independently with `test:node`.
 
 ### Real interoperability tests
 

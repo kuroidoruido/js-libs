@@ -33,8 +33,9 @@ function toGitErrorKind(err: unknown): GitErrorKind {
 
 /**
  * The one mapping the port boundary needs: wrap any raw isomorphic-git /
- * filesystem / network failure as a git-core {@link GitError}. A merge conflict
- * (a message matching /conflict/i) wins over any status-based mapping.
+ * filesystem / network failure as a git-core {@link GitError}. HTTP 401/403
+ * always remain authentication failures; a merge-conflict message takes
+ * precedence over the other status-based mappings.
  *
  * The raw message is preserved and the raw error rides along as `cause`, so
  * structured payloads (`PushRejectedError` with `data.reason`, `GitPushError`
@@ -43,6 +44,10 @@ function toGitErrorKind(err: unknown): GitErrorKind {
  */
 export function toGitError(err: unknown): GitError {
   const message = (err as Error | null)?.message ?? '';
+  const status = errorStatus(err);
+  if (status === 401 || status === 403) {
+    return new GitError('auth', message, { cause: err });
+  }
   if (/conflict/i.test(message)) {
     return new GitError('conflict', message, { cause: err });
   }

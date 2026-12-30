@@ -152,6 +152,8 @@ export interface SmartHttpFixtureOptions {
    * first stop() attempt only, proving failure aggregation and retryability.
    */
   readonly injectCleanupFailure?: InjectionStep;
+  /** Test-only: fail after the ephemeral server starts, then exercise cleanup. */
+  readonly injectStartupFailure?: 'after-listen';
   /**
    * Test-only: POST CGI children declare a larger CONTENT_LENGTH than the
    * body sent and keep stdin open, so the child blocks reading and stays
@@ -160,6 +162,8 @@ export interface SmartHttpFixtureOptions {
   readonly hangCgiChild?: boolean;
   /** Test-only: emit a stdin error immediately before writing the CGI body. */
   readonly injectStdinError?: 'EPIPE' | 'EINVAL';
+  /** Test-only: emit the injected error asynchronously just after end/write. */
+  readonly injectStdinErrorTiming?: 'before-write' | 'during-end';
   /** Test-only deferred phase gates for deterministic cleanup tests. */
   readonly hooks?: SmartHttpFixtureHooks;
 }
@@ -462,17 +466,29 @@ export async function startSmartHttpFixture(
               // Best effort: the socket is already gone.
             }
           });
-          if (options.injectStdinError) {
+          const emitInjectedStdinError = () => {
+            if (!options.injectStdinError) return;
             const error = Object.assign(
               new Error(`injected stdin ${options.injectStdinError}`),
               { code: options.injectStdinError },
             );
             child.stdin.emit('error', error);
-          }
-          if (hang) {
-            child.stdin.write(requestBody);
+          };
+          const writeBody = () => {
+            if (hang) {
+              child.stdin.write(requestBody);
+            } else {
+              child.stdin.end(requestBody);
+            }
+          };
+          if (options.injectStdinErrorTiming === 'during-end') {
+            writeBody();
+            // Run after end()/write() has started, but before I/O callbacks
+            // can settle the CGI response: this exercises the real race path.
+            queueMicrotask(emitInjectedStdinError);
           } else {
-            child.stdin.end(requestBody);
+            emitInjectedStdinError();
+            writeBody();
           }
         } catch (err) {
           try {
@@ -501,6 +517,9 @@ export async function startSmartHttpFixture(
       httpServer.listen(0, '127.0.0.1', () => resolve());
     });
     const { port } = httpServer.address() as AddressInfo;
+    if (options.injectStartupFailure === 'after-listen') {
+      throw new Error('injected startup failure');
+    }
 
     return {
       rootDir,
@@ -528,8 +547,18 @@ export async function startSmartHttpFixture(
       stop,
     };
   } catch (err) {
-    // Attempt every cleanup step without masking the startup failure.
-    await Promise.allSettled([stop()]);
+    // Attempt every cleanup step and preserve both sides of a combined
+    // startup+cleanup failure instead of masking either one.
+    const [cleanup] = await Promise.allSettled([stop()]);
+    if (cleanup.status === 'rejected') {
+      const reason = cleanup.reason as unknown;
+      const cleanupErrors =
+        reason instanceof AggregateError ? reason.errors : [reason];
+      throw new AggregateError(
+        [err, ...cleanupErrors],
+        'Smart HTTP fixture startup and cleanup failed',
+      );
+    }
     throw err;
   }
 }

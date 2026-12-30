@@ -31,7 +31,7 @@ The package SHALL accept filesystem, HTTP client, worktree directory, Git direct
 
 ### Requirement: Repository command fidelity
 
-The port SHALL pass both `dir` and `gitdir` to every isomorphic-git operation, use protocol v1 for remote-ref discovery, preserve single-branch fetch behavior and distinguish an omitted tags option from explicit `true` or `false`.
+The port SHALL pass both `dir` and `gitdir` to every repository-local isomorphic-git operation (`listServerRefs` is HTTP-only and accepts neither), use protocol v1 for remote-ref discovery, preserve single-branch fetch behavior and distinguish an omitted tags option from explicit `true` or `false`.
 
 #### Scenario: Separate worktree and Git directory
 
@@ -97,7 +97,7 @@ The port SHALL convert raw transport failures to `git-core` `GitError` values wi
 
 ### Requirement: Credential confidentiality
 
-The port SHALL supply caller-provided credentials only to the requested authentication callback and SHALL NOT log or persist credential values.
+The port SHALL supply caller-provided credentials only to the requested authentication callback and SHALL NOT log or persist credential values. Operation-scoped filesystem and HTTP diagnostics, including response previews, SHALL redact both supplied credential values without shared mutable secret state.
 
 #### Scenario: Authentication callback
 
@@ -106,7 +106,7 @@ The port SHALL supply caller-provided credentials only to the requested authenti
 
 #### Scenario: Diagnostic redaction
 
-- **WHEN** diagnostics are emitted for an operation involving credentials
+- **WHEN** diagnostics are emitted for an operation involving credentials, including scoped filesystem failures and HTTP response previews
 - **THEN** serialized entries contain no credential value and at most a boolean token-presence flag
 
 ### Requirement: HTTP diagnostics

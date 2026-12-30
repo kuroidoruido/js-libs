@@ -612,3 +612,73 @@ test('operations fail cleanly without a diagnostics observer', async () => {
     message: 'fixture offline',
   });
 });
+
+test('credential-bearing operations use isolated scoped fs and HTTP clients', async () => {
+  const baseFs = fakeFsClient();
+  const scopedFs = fakeFsClient();
+  const baseHttp = fakeHttpClient();
+  const scopedHttp = fakeHttpClient();
+  const scopeFs = vi.fn(() => scopedFs);
+  const scopeHttp = vi.fn(() => scopedHttp);
+  const fs: GitFsClient = { ...baseFs, withDiagnosticSecrets: scopeFs };
+  const http: HttpClient & {
+    withDiagnosticSecrets: (secrets: readonly string[]) => HttpClient;
+  } = { ...baseHttp, withDiagnosticSecrets: scopeHttp };
+  const { port } = make({ fs, http });
+
+  mocks.git.fetch.mockImplementation(async (args) => {
+    expect(args.fs).toBe(scopedFs);
+    expect(args.http).toBe(scopedHttp);
+  });
+  await port.fetch('main', CREDS);
+  expect(scopeFs).toHaveBeenCalledWith([CREDS.username, CREDS.password]);
+  expect(scopeHttp).toHaveBeenCalledWith([CREDS.username, CREDS.password]);
+
+  // Local operations have no credential scope and retain the base client.
+  await port.initRepo('main');
+  expect(mocks.git.init).toHaveBeenCalledWith(expect.objectContaining({ fs }));
+  expect(scopeFs).toHaveBeenCalledTimes(1);
+  expect(scopeHttp).toHaveBeenCalledTimes(1);
+});
+
+test('interleaved credential operations keep isolated diagnostic scopes', async () => {
+  const pending: Array<{
+    fs: GitFsClient & { readonly diagnosticScope?: readonly string[] };
+    resolve: () => void;
+  }> = [];
+  const fs: GitFsClient = {
+    ...fakeFsClient(),
+    withDiagnosticSecrets: (secrets) =>
+      Object.assign(fakeFsClient(), { diagnosticScope: secrets }),
+  };
+  const { port } = make({ fs });
+  mocks.git.fetch.mockImplementation(
+    (args) =>
+      new Promise<void>((resolve) => {
+        pending.push({ fs: args.fs, resolve });
+      }),
+  );
+  const firstCreds = { username: 'first-user', password: 'FIRST_FAKE_TOKEN' };
+  const secondCreds = {
+    username: 'second-user',
+    password: 'SECOND_FAKE_TOKEN',
+  };
+
+  const first = port.fetch('main', firstCreds);
+  const second = port.fetch('main', secondCreds);
+  expect(pending).toHaveLength(2);
+  expect(pending[0]?.fs.diagnosticScope).toEqual([
+    firstCreds.username,
+    firstCreds.password,
+  ]);
+  expect(pending[1]?.fs.diagnosticScope).toEqual([
+    secondCreds.username,
+    secondCreds.password,
+  ]);
+
+  // Complete in reverse order: neither operation can overwrite the other's scope.
+  pending[1]?.resolve();
+  await second;
+  pending[0]?.resolve();
+  await first;
+});

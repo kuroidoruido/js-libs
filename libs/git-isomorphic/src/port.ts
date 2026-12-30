@@ -42,6 +42,28 @@ export interface GitFsClient {
     readonly symlink?: GitFsFunction;
     readonly chmod?: GitFsFunction;
   };
+  /**
+   * Optional operation-scoped diagnostic redaction. Implementations return a
+   * lightweight client sharing their underlying I/O, with the supplied secret
+   * values redacted from diagnostics emitted during that operation.
+   */
+  readonly withDiagnosticSecrets?: (secrets: readonly string[]) => GitFsClient;
+}
+
+type SecretScoped<T> = {
+  readonly withDiagnosticSecrets?: (secrets: readonly string[]) => T;
+};
+
+type OperationClients = {
+  readonly fs: GitFsClient;
+  readonly http: HttpClient;
+};
+
+/** Scope redaction without mutable global state, so concurrent operations stay isolated. */
+function withOperationSecrets<T>(client: T, secrets: readonly string[]): T {
+  if (secrets.length === 0) return client;
+  const scoped = (client as T & SecretScoped<T>).withDiagnosticSecrets;
+  return typeof scoped === 'function' ? scoped.call(client, secrets) : client;
 }
 
 export interface GitPortFactoryOptions {
@@ -107,17 +129,21 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   /**
-   * Run one git operation: emit one sanitized failure diagnostic (credential
-   * values are redacted through `secrets`) and convert any raw failure onto a
-   * git-core `GitError` exactly once.
+   * Run one git operation with operation-scoped filesystem/HTTP clients. The
+   * same credential values redact this operation's own failure diagnostic and
+   * any diagnostics emitted by scoped clients, without shared mutable state.
+   * Raw failures are converted onto a git-core `GitError` exactly once.
    */
   private async op<T>(
     scope: string,
-    fn: () => Promise<T>,
+    fn: (clients: OperationClients) => Promise<T>,
     secrets: readonly string[] = [],
   ): Promise<T> {
     try {
-      return await fn();
+      return await fn({
+        fs: withOperationSecrets(this.fs, secrets),
+        http: withOperationSecrets(this.http, secrets),
+      });
     } catch (err) {
       emitDiagnostic(
         { namespace: this.namespace, diagnostics: this.diagnostics },
@@ -154,9 +180,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   ): Promise<ServerRef[]> {
     return this.op(
       'git.listServerRefs',
-      () =>
+      ({ http }) =>
         git.listServerRefs({
-          http: this.http,
+          http,
           url,
           onAuth: this.onAuth(creds),
           protocolVersion: 1,
@@ -166,9 +192,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override initRepo(defaultBranch: string): Promise<void> {
-    return this.op('git.initRepo', () =>
+    return this.op('git.initRepo', ({ fs }) =>
       git.init({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         defaultBranch,
@@ -180,9 +206,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
     url: string,
     options?: RemoteCommandOptions,
   ): Promise<void> {
-    return this.op('git.addRemote', () =>
+    return this.op('git.addRemote', ({ fs }) =>
       git.addRemote({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         remote: this.remoteOf(options),
@@ -198,10 +224,10 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   ): Promise<void> {
     return this.op(
       'git.fetch',
-      async () => {
+      async ({ fs, http }) => {
         await git.fetch({
-          fs: this.fs,
-          http: this.http,
+          fs,
+          http,
           dir: this.dir,
           gitdir: this.gitdir,
           remote: this.remoteOf(options),
@@ -222,10 +248,10 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   ): Promise<void> {
     return this.op(
       'git.push',
-      async () => {
+      async ({ fs, http }) => {
         await git.push({
-          fs: this.fs,
-          http: this.http,
+          fs,
+          http,
           dir: this.dir,
           gitdir: this.gitdir,
           remote: this.remoteOf(options),
@@ -238,9 +264,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override listRefs(filepath: string): Promise<string[]> {
-    return this.op('git.listRefs', () =>
+    return this.op('git.listRefs', ({ fs }) =>
       git.listRefs({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         filepath,
@@ -249,9 +275,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override resolveRef(ref: string): Promise<string> {
-    return this.op('git.resolveRef', () =>
+    return this.op('git.resolveRef', ({ fs }) =>
       git.resolveRef({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         ref,
@@ -280,9 +306,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
     value: string,
     options?: { readonly symbolic?: boolean; readonly force?: boolean },
   ): Promise<void> {
-    return this.op('git.writeRef', () =>
+    return this.op('git.writeRef', ({ fs }) =>
       git.writeRef({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         ref,
@@ -294,9 +320,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override checkout(ref: string): Promise<void> {
-    return this.op('git.checkout', () =>
+    return this.op('git.checkout', ({ fs }) =>
       git.checkout({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         ref,
@@ -309,9 +335,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
     // A detached or unborn HEAD normalizes to null; real failures still
     // surface through the operation wrapper.
     return (
-      (await this.op('git.currentBranch', () =>
+      (await this.op('git.currentBranch', ({ fs }) =>
         git.currentBranch({
-          fs: this.fs,
+          fs,
           dir: this.dir,
           gitdir: this.gitdir,
           fullname: false,
@@ -321,9 +347,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override findMergeBase(oids: readonly [string, string]): Promise<string[]> {
-    return this.op('git.findMergeBase', () =>
+    return this.op('git.findMergeBase', ({ fs }) =>
       git.findMergeBase({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         oids: [...oids],
@@ -332,9 +358,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override log(ref: string): Promise<Commit[]> {
-    return this.op('git.log', async () => {
+    return this.op('git.log', async ({ fs }) => {
       const entries = await git.log({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         ref,
@@ -348,9 +374,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   logPath(ref: string, pathPrefix: string): Promise<Commit[]> {
-    return this.op('git.logPath', async () => {
+    return this.op('git.logPath', async ({ fs }) => {
       const entries = await git.log({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         ref,
@@ -365,9 +391,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override cherryPick(oid: string): Promise<void> {
-    return this.op('git.cherryPick', async () => {
+    return this.op('git.cherryPick', async ({ fs }) => {
       await git.cherryPick({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         oid,
@@ -378,9 +404,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   override statusMatrix(): Promise<StatusRow[]> {
     return this.op(
       'git.statusMatrix',
-      () =>
+      ({ fs }) =>
         git.statusMatrix({
-          fs: this.fs,
+          fs,
           dir: this.dir,
           gitdir: this.gitdir,
         }) as Promise<StatusRow[]>,
@@ -388,9 +414,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override addFile(filepath: string): Promise<void> {
-    return this.op('git.addFile', () =>
+    return this.op('git.addFile', ({ fs }) =>
       git.add({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         filepath,
@@ -399,9 +425,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override removeFile(filepath: string): Promise<void> {
-    return this.op('git.removeFile', () =>
+    return this.op('git.removeFile', ({ fs }) =>
       git.remove({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         filepath,
@@ -410,9 +436,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   override commit(message: string, author: CommitAuthor): Promise<void> {
-    return this.op('git.commit', async () => {
+    return this.op('git.commit', async ({ fs }) => {
       await git.commit({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
         message,
@@ -422,9 +448,9 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
   }
 
   listWorkFiles(): Promise<string[]> {
-    return this.op('git.listWorkFiles', () =>
+    return this.op('git.listWorkFiles', ({ fs }) =>
       git.listFiles({
-        fs: this.fs,
+        fs,
         dir: this.dir,
         gitdir: this.gitdir,
       }),

@@ -1,6 +1,6 @@
 {
   "name": "@anthonypena/git-isomorphic",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Framework-independent isomorphic-git primitives implementing the @anthonypena/git-core GitPort.",
   "repository": {
     "type": "git",
@@ -23,10 +23,11 @@
   "private": false,
   "scripts": {
     "build": "tsup",
-    "test": "vitest run",
+    "test": "vitest run && pnpm run test:node",
+    "test:node": "pnpm run build && node scripts/smoke-node.mjs",
     "test:integration": "vitest run src/integration",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint --ext ts,tsx,js,tsx src",
+    "lint": "eslint --ext ts,tsx,js,tsx,mjs src scripts",
     "lint-fix": "pnpm lint --fix",
     "pretty": "prettier . --check",
     "pretty-fix": "prettier . --write",

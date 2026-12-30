@@ -36,7 +36,7 @@ test('unclassified failures map to internal', () => {
   expect(toGitError(undefined).kind).toBe('internal');
 });
 
-test('a conflict message wins over any status-based mapping', () => {
+test('a conflict message wins over non-auth status-based mappings', () => {
   const raw = httpError(
     500,
     'Automatic merge failed with one or more merge conflicts in the following files: a.md.',
@@ -44,6 +44,19 @@ test('a conflict message wins over any status-based mapping', () => {
   const err = toGitError(raw);
   expect(err.kind).toBe('conflict');
   expect(err.message).toBe(raw.message);
+});
+
+test('HTTP 401 and 403 remain auth failures even when their message mentions a conflict', () => {
+  for (const statusCode of [401, 403]) {
+    const raw = httpError(
+      statusCode,
+      'authentication conflict: bad credentials',
+    );
+    const err = toGitError(raw);
+    expect(err.kind).toBe('auth');
+    expect(err.message).toBe(raw.message);
+    expect(err.cause).toBe(raw);
+  }
 });
 
 test('the raw message and cause are preserved on the GitError', () => {

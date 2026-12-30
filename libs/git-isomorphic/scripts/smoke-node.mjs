@@ -2,6 +2,7 @@
 // Run from the package directory: node scripts/smoke-node.mjs
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { expandDiagnosticSecrets as coreExpandDiagnosticSecrets } from '@anthonypena/git-core';
 
 const dist = new URL('../dist/', import.meta.url);
 const built = await import(new URL('index.js', dist));
@@ -14,6 +15,11 @@ assert.equal(
   'createTracedHttp export',
 );
 assert.equal(typeof built.toGitError, 'function', 'toGitError export');
+assert.equal(
+  built.expandDiagnosticSecrets,
+  coreExpandDiagnosticSecrets,
+  'expandDiagnosticSecrets must re-export the git-core implementation',
+);
 
 // Declarations exist and describe the same surface.
 const dts = await readFile(new URL('index.d.ts', dist), 'utf8');
@@ -21,6 +27,7 @@ for (const name of [
   'createGitPort',
   'createTracedHttp',
   'toGitError',
+  'expandDiagnosticSecrets',
   'IsomorphicGitPort',
   'GitFsClient',
   'GitPortFactoryOptions',
@@ -121,5 +128,5 @@ assert.equal(mapped.kind, 'auth');
 assert.equal(mapped.message, 'fixture forbidden');
 
 console.log(
-  'smoke ok: root exports, declarations, plain-Node fake-client composition, no forbidden imports',
+  'smoke ok: root exports/core helper re-export, declarations, plain-Node fake-client composition, no forbidden imports',
 );

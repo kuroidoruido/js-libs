@@ -45,9 +45,9 @@ Export the structural filesystem type so `git-expo` can satisfy it without the c
 
 ### 3. Centralize primitive invocation and error conversion
 
-A single operation wrapper supplies `fs`, `http`, `dir` and `gitdir`, invokes the requested primitive and converts failures once. Remote discovery uses protocol v1; fetch preserves `singleBranch: true` and omitted versus explicit tags; checkout remains forced; ref-write options pass through unchanged.
+A single operation wrapper supplies operation-scoped `fs` and `http` clients plus `dir` and `gitdir`, invokes the requested primitive and converts failures once. Clients exposing `withDiagnosticSecrets` receive a temporary redaction scope for that operation; the scope is per call, not mutable global state, so concurrent credential-bearing operations cannot redact one another's diagnostics. Remote discovery uses protocol v1; fetch preserves `singleBranch: true` and omitted versus explicit tags; checkout remains forced; ref-write options pass through unchanged.
 
-The package-owned raw-error mapper targets `git-core` `GitError` directly. It preserves message, `cause`, structured `code` and `data`, including `PushRejectedError` and `GitPushError` payloads needed by the corrected core classifier. HTTP 401/403 map to `auth`, 404 to `not-found`, recognized transport failures to `network`, and unknown failures to `internal`. Duplicate app-side `pullError`/`pushError` helpers are not moved because core now owns workflow outcome mapping.
+The package-owned raw-error mapper targets `git-core` `GitError` directly. It preserves message, `cause`, structured `code` and `data`, including `PushRejectedError` and `GitPushError` payloads needed by the corrected core classifier. HTTP 401/403 always map to `auth`, even if the message mentions a conflict; conflict wording takes precedence over other status mappings, 404 maps to `not-found`, recognized transport failures to `network`, and unknown failures to `internal`. Duplicate app-side `pullError`/`pushError` helpers are not moved because core now owns workflow outcome mapping. `listServerRefs` is HTTP-only and is explicitly exempt from the repository-local `dir`/`gitdir` rule.
 
 Only explicitly nullable lookups swallow errors. `currentBranch` normalizes a missing value with `?? null`; other failures continue through the operation wrapper.
 
@@ -61,7 +61,7 @@ These helpers remain in `git-isomorphic` because they depend only on Git operati
 
 The tracing wrapper delegates unrelated requests unchanged and adapts sync or async request bodies without changing early `return()` behavior. It emits only after a traced ref advertisement or upload-pack completes, with URL, status, bytes and a preview bounded to the current 120 latin1 characters.
 
-Diagnostics use `git-core` structured entries and the injected namespace. URL userinfo and sensitive query values are removed, authentication headers are never logged, and `Buffer` is explicitly imported from `buffer` rather than assumed as a global.
+Diagnostics use `git-core` structured entries and the injected namespace. URL userinfo and sensitive query values are removed, authentication headers are never logged, and `Buffer` is explicitly imported from `buffer` rather than assumed as a global. The returned `TracedHttpClient` exposes `withDiagnosticSecrets`; the port applies it per credential-bearing operation so response previews and URLs are redacted with the same operation's credentials.
 
 **Alternative considered:** retaining the application logger was rejected because it would recreate the dependency this package exists to remove.
 
@@ -70,6 +70,12 @@ Diagnostics use `git-core` structured entries and the injected namespace. URL us
 Port the existing mocked adapter, error and HTTP characterization tests into plain Vitest without the app's Angular Native plugin. Cover every primitive's arguments, nullable behavior, history mapping, structured causes and diagnostic redaction.
 
 Add integration tests using a temporary Node filesystem and a disposable Smart HTTP remote on ephemeral localhost, backed by `git http-backend` or an equivalent local test server. Exercise real clone/fetch/push round trips and divergent histories, including a conflicting edit. No external network or developer credential is used; the system Git prerequisite is documented.
+
+### 7. Reuse core diagnostic secret expansion
+
+The coordinated `fix-git-diagnostic-redaction` change owns `expandDiagnosticSecrets` in `@anthonypena/git-core`. This package re-exports that function from its root instead of maintaining a divergent local implementation. The local `diagnostic-secrets.ts` module retains only `DiagnosticHeadRedactor`, because incremental chunk-boundary handling belongs to HTTP tracing.
+
+The HTTP wrapper expands raw operation secrets only for its streaming `DiagnosticHeadRedactor`; structured entries passed to core `emitDiagnostic` receive the raw secrets so expansion happens once at the diagnostic boundary. Port operation failures likewise pass raw secrets to `emitDiagnostic`. Expo continues to import the expansion helper through `git-isomorphic`, preserving the existing dependency direction. This alignment changes implementation ownership, not the credential-confidentiality contract or package version.
 
 ## Risks / Trade-offs
 

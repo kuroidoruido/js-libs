@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer';
 import type {
   DiagnosticEntry,
   DiagnosticObserver,
@@ -566,4 +567,45 @@ test('throw() latches termination before delegating, even when the underlying ge
     done: true,
   });
   expect(entries).toHaveLength(0);
+});
+
+test('operation-scoped secrets redact response previews without changing the body', async () => {
+  const { client, requestMock, entries } = makeHarness();
+  const token = 'FAKE_TOKEN_NOT_A_SECRET';
+  async function* body() {
+    yield new TextEncoder().encode(`advertisement ${token}`);
+  }
+  requestMock.mockResolvedValue(response(body()));
+  const scoped = client.withDiagnosticSecrets([token]);
+
+  const result = await scoped.request(
+    request('https://example.invalid/repo.git/info/refs'),
+  );
+  const chunks = await collect(bodyOf(result));
+  expect(new TextDecoder().decode(chunks[0])).toContain(token);
+  expect(JSON.stringify(entries)).not.toContain(token);
+  expect(entries[0]?.details?.head).toContain('[redacted]');
+});
+
+test('scoped HTTP preview redacts a boundary-crossing token before applying the cap', async () => {
+  const { client, requestMock, entries } = makeHarness();
+  const token = '0123456789ABCDEF';
+  const original = `${'x'.repeat(110)}${token}tail`;
+  async function* body() {
+    yield new TextEncoder().encode(original.slice(0, 115));
+    yield new TextEncoder().encode(original.slice(115));
+  }
+  requestMock.mockResolvedValue(response(body()));
+  const scoped = client.withDiagnosticSecrets([token]);
+
+  const result = await scoped.request(
+    request('https://example.invalid/repo.git/info/refs'),
+  );
+  const chunks = await collect(bodyOf(result));
+  expect(
+    Buffer.from(chunks[0]).toString('utf8') +
+      Buffer.from(chunks[1]).toString('utf8'),
+  ).toBe(original);
+  expect(entries[0]?.details?.head).toBe('x'.repeat(110) + '[redacted]');
+  expect(JSON.stringify(entries)).not.toContain(token);
 });

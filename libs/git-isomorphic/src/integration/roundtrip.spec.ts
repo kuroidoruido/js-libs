@@ -30,8 +30,8 @@ afterEach(async () => {
   // Both cleanups run even when one fails; failures are aggregated and
   // reported instead of skipping the other cleanup.
   const results = await Promise.allSettled([
-    fixture.stop(),
-    removeWorkRoot(workRoot),
+    fixture?.stop() ?? Promise.resolve(),
+    workRoot ? removeWorkRoot(workRoot) : Promise.resolve(),
   ]);
   const failures = results.flatMap((result) =>
     result.status === 'rejected' ? [result.reason] : [],

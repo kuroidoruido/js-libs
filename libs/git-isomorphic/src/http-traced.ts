@@ -1,5 +1,10 @@
 import { Buffer } from 'buffer';
-import { emitDiagnostic, type DiagnosticObserver } from '@anthonypena/git-core';
+import {
+  emitDiagnostic,
+  expandDiagnosticSecrets,
+  type DiagnosticObserver,
+} from '@anthonypena/git-core';
+import { DiagnosticHeadRedactor } from './diagnostic-secrets';
 import type {
   GitHttpRequest,
   GitHttpResponse,
@@ -13,6 +18,12 @@ export interface TracedHttpOptions {
   readonly namespace: string;
   /** Optional observer receiving the structured entries. */
   readonly diagnostics?: DiagnosticObserver;
+}
+
+/** HTTP client with an operation-scoped diagnostic redaction seam. */
+export interface TracedHttpClient extends HttpClient {
+  /** Return a client that redacts the supplied values from its diagnostics. */
+  withDiagnosticSecrets(secrets: readonly string[]): TracedHttpClient;
 }
 
 /** Body preview cap, in latin1 characters, matching the historical adapter. */
@@ -103,10 +114,11 @@ interface TraceSummary {
 function traceBody(
   body: unknown,
   onComplete: (summary: TraceSummary) => void,
+  secrets: readonly string[],
 ): AsyncIterableIterator<Uint8Array> {
   const iter = asAsyncIterator(body);
+  const redactor = new DiagnosticHeadRedactor(secrets, PREVIEW_LIMIT);
   let count = 0;
-  let head = '';
   let terminated = false;
 
   const iterator: AsyncIterableIterator<Uint8Array> = {
@@ -115,15 +127,12 @@ function traceBody(
       const { value, done } = result;
       if (value) {
         count += value.byteLength;
-        if (head.length < PREVIEW_LIMIT) {
-          head += Buffer.from(value)
-            .toString('latin1')
-            .slice(0, PREVIEW_LIMIT - head.length);
-        }
+        redactor.push(Buffer.from(value).toString('latin1'));
       }
       if (done && !terminated) {
         terminated = true;
-        onComplete({ bytes: count, head });
+        redactor.finish();
+        onComplete({ bytes: count, head: redactor.value() });
       }
       return result;
     },
@@ -154,32 +163,47 @@ function traceBody(
  * async bodies are both adapted, and an early-terminated body delegates
  * `return()` without emitting a completion entry. Authentication headers are
  * never inspected or logged, and `Buffer` is imported explicitly from
- * `buffer` rather than assumed as a global, so no application logger or
- * runtime global is required.
+ * `buffer` rather than assumed as a global. `withDiagnosticSecrets` scopes
+ * redaction of URLs and response previews to one operation; `createGitPort`
+ * applies that scope automatically for credential-bearing calls.
  */
-export function createTracedHttp(options: TracedHttpOptions): HttpClient {
-  return {
-    request: async (req: GitHttpRequest): Promise<GitHttpResponse> => {
-      const res = await options.http.request(req);
-      const isInfoRefs = /info\/refs/.test(req.url);
-      const isPackPost =
-        /git-upload-pack$/.test(req.url) && (req.method ?? 'GET') === 'POST';
-      if ((!isInfoRefs && !isPackPost) || !res.body) return res;
+export function createTracedHttp(options: TracedHttpOptions): TracedHttpClient {
+  const build = (secrets: readonly string[]): TracedHttpClient => {
+    const expandedSecrets = expandDiagnosticSecrets(secrets);
+    return {
+      request: async (req: GitHttpRequest): Promise<GitHttpResponse> => {
+        const res = await options.http.request(req);
+        const isInfoRefs = /info\/refs/.test(req.url);
+        const isPackPost =
+          /git-upload-pack$/.test(req.url) && (req.method ?? 'GET') === 'POST';
+        if ((!isInfoRefs && !isPackPost) || !res.body) return res;
 
-      const body = traceBody(res.body, ({ bytes, head }) => {
-        emitDiagnostic(options, {
-          level: 'info',
-          scope: 'git.http',
-          message: isInfoRefs ? 'info/refs' : 'upload-pack POST',
-          details: {
-            url: sanitizeUrl(req.url),
-            status: res.statusCode,
-            bytes,
-            head,
+        const body = traceBody(
+          res.body,
+          ({ bytes, head }) => {
+            emitDiagnostic(
+              options,
+              {
+                level: 'info',
+                scope: 'git.http',
+                message: isInfoRefs ? 'info/refs' : 'upload-pack POST',
+                details: {
+                  url: sanitizeUrl(req.url),
+                  status: res.statusCode,
+                  bytes,
+                  head,
+                },
+              },
+              secrets,
+            );
           },
-        });
-      });
-      return { ...res, body };
-    },
+          expandedSecrets,
+        );
+        return { ...res, body };
+      },
+      withDiagnosticSecrets: (additionalSecrets) =>
+        build([...secrets, ...additionalSecrets]),
+    };
   };
+  return build([]);
 }
