@@ -33,7 +33,12 @@ import {
 import type { HttpClient } from 'isomorphic-git';
 import httpWeb from 'isomorphic-git/http/web';
 import { createPaths, type ExpoPaths } from './paths';
-import { createExpoFsClient, type LegacyFileSystem } from './fs';
+import {
+  createExpoFsClient,
+  deleteExpoIdempotent,
+  ensureExpoDirectory,
+  type LegacyFileSystem,
+} from './fs';
 
 /**
  * The composed Expo Git port: the full `git-isomorphic` structural port plus
@@ -112,11 +117,17 @@ export type ExpoGitPortOptionsWithLegacyFs = ExpoGitPortOptions & {
   readonly legacyFs: LegacyFileSystem;
 };
 
+/** Options statically known to omit LegacyFS: the asynchronous overload. */
+export type ExpoGitPortOptionsWithoutLegacyFs = ExpoGitPortOptions & {
+  readonly legacyFs?: undefined;
+};
+
 /**
  * Internal composition seam: build the composed Expo Git port around an
  * already-constructed structural port. The public {@link createExpoGitPort}
  * supplies the real `git-isomorphic` implementation; tests supply a fake port
  * to verify delegation, reset ordering and worktree operations in isolation.
+ * @internal
  */
 export interface ComposeExpoGitPortOptions {
   readonly port: IsomorphicGitPort;
@@ -251,21 +262,19 @@ class ComposedExpoGitPort extends GitPort implements ExpoGitPort {
       // Repository parent first, then idempotent deletion, then recreate both
       // empty directories in the current order (isomorphic-git stats '.' and
       // the gitdir before cloning, so both must exist).
-      await legacyFs.makeDirectoryAsync(paths.toUri(paths.repoDir), {
-        intermediates: true,
-      });
-      await legacyFs.deleteAsync(paths.toUri(paths.gitDir), {
-        idempotent: true,
-      });
-      await legacyFs.deleteAsync(paths.toUri(paths.workDir), {
-        idempotent: true,
-      });
-      await legacyFs.makeDirectoryAsync(paths.toUri(paths.gitDir), {
-        intermediates: true,
-      });
-      await legacyFs.makeDirectoryAsync(paths.toUri(paths.workDir), {
-        intermediates: true,
-      });
+      await ensureExpoDirectory(legacyFs, paths.toUri(paths.repoDir));
+      await deleteExpoIdempotent(
+        legacyFs,
+        paths.toUri(paths.gitDir),
+        paths.gitDir,
+      );
+      await deleteExpoIdempotent(
+        legacyFs,
+        paths.toUri(paths.workDir),
+        paths.workDir,
+      );
+      await ensureExpoDirectory(legacyFs, paths.toUri(paths.gitDir));
+      await ensureExpoDirectory(legacyFs, paths.toUri(paths.workDir));
     } catch (err) {
       throw toGitError(err);
     }
@@ -309,6 +318,7 @@ class ComposedExpoGitPort extends GitPort implements ExpoGitPort {
 /**
  * Compose the Expo Git port around an already-constructed structural port.
  * Internal seam used by the public factory and by focused delegation tests.
+ * @internal
  */
 export function composeExpoGitPort(
   options: ComposeExpoGitPortOptions,
@@ -370,23 +380,22 @@ function buildExpoGitPort(
  *   `expo-file-system/legacy` lazily on invocation and a `Promise<ExpoGitPort>`
  *   is returned.
  *
- * Static-versus-runtime corner: the returned type follows the STATIC options
- * type, while dispatch checks `legacyFs` at RUNTIME. A wide-typed
- * `ExpoGitPortOptions` variable that happens to contain `legacyFs` is typed as
- * `Promise<ExpoGitPort>` yet returns a direct `ExpoGitPort` at runtime, so
- * calling `.then()` on such a wide-typed call is unsafe. For synchronous calls,
- * pass an object literal or annotate the options as
- * `ExpoGitPortOptionsWithLegacyFs`; otherwise simply use `await`, which is safe
- * for both branches. `await` also keeps existing `await createExpoGitPort(...)`
- * callers working unchanged. No singleton is exported; composition and lifetime
- * belong to the caller.
+ * A wide-typed `ExpoGitPortOptions` variable returns the explicit union
+ * `ExpoGitPort | Promise<ExpoGitPort>`, because its runtime contents determine
+ * the branch. Use `ExpoGitPortOptionsWithLegacyFs` for a direct port or
+ * `ExpoGitPortOptionsWithoutLegacyFs` for a Promise; `await` remains safe for
+ * every form. No singleton is exported; composition and lifetime belong to the
+ * caller.
  */
 export function createExpoGitPort(
   options: ExpoGitPortOptionsWithLegacyFs,
 ): ExpoGitPort;
 export function createExpoGitPort(
-  options: ExpoGitPortOptions,
+  options: ExpoGitPortOptionsWithoutLegacyFs,
 ): Promise<ExpoGitPort>;
+export function createExpoGitPort(
+  options: ExpoGitPortOptions,
+): ExpoGitPort | Promise<ExpoGitPort>;
 export function createExpoGitPort(
   options: ExpoGitPortOptions,
 ): ExpoGitPort | Promise<ExpoGitPort> {

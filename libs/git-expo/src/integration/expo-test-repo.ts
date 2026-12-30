@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HttpClient } from 'isomorphic-git';
 import { createPaths } from '../paths';
+import type { LegacyFileSystem } from '../fs';
 import { createExpoGitPort, type ExpoGitPort } from '../git';
 import { createNodeLegacyFs } from './node-legacy-fs';
 
@@ -42,7 +43,11 @@ export interface ExpoTestRepo {
  */
 export async function makeExpoRepo(
   id: string,
-  options?: { readonly http?: HttpClient },
+  options?: {
+    readonly http?: HttpClient;
+    readonly createHttp?: (diagnostics: DiagnosticObserver) => HttpClient;
+    readonly legacyFs?: LegacyFileSystem;
+  },
 ): Promise<ExpoTestRepo> {
   const documentDir = await mkdtemp(join(tmpdir(), `git-expo-${id}-`));
   const documentDirectory = `file://${documentDir}/`;
@@ -51,14 +56,15 @@ export async function makeExpoRepo(
   const diagnostics: DiagnosticObserver = {
     emit: (entry) => entries.push(entry),
   };
+  const http = options?.createHttp?.(diagnostics) ?? options?.http;
   const port = await createExpoGitPort({
     documentDirectory,
     repoDirName: 'notes',
     remoteName: 'origin',
     namespace: 'integration',
-    legacyFs: createNodeLegacyFs(),
+    legacyFs: options?.legacyFs ?? createNodeLegacyFs(),
     diagnostics,
-    ...(options?.http ? { http: options.http } : {}),
+    ...(http ? { http } : {}),
   });
   return {
     port,

@@ -10,6 +10,7 @@ import type { ExpoFileInfo } from './fs-helpers';
 import {
   createExpoFsClient,
   type ExpoFsClient,
+  type ExpoFsClientOptions,
   type LegacyFileSystem,
 } from './fs';
 
@@ -138,11 +139,12 @@ describe('createExpoFsClient read/write round trips', () => {
     );
   });
 
-  test('writeFile writes bytes as base64 and tolerates an already-existing parent', async () => {
+  test('writeFile writes bytes as base64 and tolerates a verified existing parent', async () => {
     const { fs, paths, fake } = await makeClient();
     fake.makeDirectoryAsync.mockRejectedValue(
       new Error('parent already exists'),
     );
+    fake.getInfoAsync.mockResolvedValue({ exists: true, isDirectory: true });
 
     await expect(
       fs.writeFile('2026.md', new Uint8Array([65, 66, 67])),
@@ -520,5 +522,158 @@ describe('createExpoFsClient overload contract', () => {
 
     expect(client).not.toBeInstanceOf(Promise);
     expect(loadLegacyFs).not.toHaveBeenCalled();
+  });
+});
+
+describe('filesystem verification regressions', () => {
+  test('readFile accepts the Node string encoding form', async () => {
+    const { fs, fake } = await makeClient();
+    fake.readAsStringAsync.mockResolvedValue('# fixture');
+    await expect(fs.readFile('2026.md', 'utf8')).resolves.toBe('# fixture');
+    expect(fake.readAsStringAsync).toHaveBeenCalledWith(expect.any(String), {
+      encoding: 'utf8',
+    });
+  });
+
+  test('writeFile surfaces parent permission failures instead of swallowing them', async () => {
+    const d = makeDiagnostics();
+    const { fs, fake } = await makeClient(d.observer);
+    fake.makeDirectoryAsync.mockRejectedValue(
+      Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+    );
+    await expect(fs.writeFile('nested/x', 'x')).rejects.toMatchObject({
+      code: 'EACCES',
+    });
+    expect(fake.writeAsStringAsync).not.toHaveBeenCalled();
+    expect(d.entries).toHaveLength(1);
+  });
+
+  test('rename surfaces parent permission failures instead of moving', async () => {
+    const { fs, fake } = await makeClient();
+    fake.makeDirectoryAsync.mockRejectedValue(
+      Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+    );
+    await expect(fs.rename('old', 'nested/new')).rejects.toMatchObject({
+      code: 'EACCES',
+    });
+    expect(fake.moveAsync).not.toHaveBeenCalled();
+  });
+
+  test('rejected missing-file metadata and mkdir errors normalize to ENOENT silently', async () => {
+    const d = makeDiagnostics();
+    const { fs, fake } = await makeClient(d.observer);
+    const missing = () =>
+      Promise.reject(new Error('FileNotFoundException: missing fixture'));
+    fake.getInfoAsync.mockImplementation(missing);
+    fake.makeDirectoryAsync.mockImplementation(missing);
+    await expect(fs.stat('missing')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.lstat('missing')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.mkdir('missing')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(d.entries).toEqual([]);
+  });
+
+  test('idempotent deletion also tolerates a rejected ENOENT', async () => {
+    const d = makeDiagnostics();
+    const { fs, fake } = await makeClient(d.observer);
+    fake.deleteAsync.mockRejectedValue(
+      Object.assign(new Error('ENOENT: missing'), { code: 'ENOENT' }),
+    );
+    await expect(fs.rmdir('missing')).resolves.toBeUndefined();
+    await expect(fs.unlink('missing')).resolves.toBeUndefined();
+    expect(d.entries).toEqual([]);
+  });
+
+  test('scoped diagnostics redact credentials from messages and paths', async () => {
+    const d = makeDiagnostics();
+    const { client, fake } = await makeClient(d.observer);
+    const token = 'FAKE_TOKEN_NOT_A_SECRET';
+    const scoped = client.withDiagnosticSecrets([token]);
+    fake.readDirectoryAsync.mockRejectedValue(
+      new Error(`authentication failed: ${token}`),
+    );
+    await expect(scoped.promises.readdir(`${token}/books`)).rejects.toThrow();
+    expect(JSON.stringify(d.entries)).not.toContain(token);
+    expect(JSON.stringify(d.entries)).toContain('[redacted]');
+  });
+});
+
+describe('wide factory options type safety', () => {
+  test('wide ExpoFsClientOptions returns an explicit union, never an unsound Promise-only type', async () => {
+    const fake = makeFakeLegacyFs();
+    fake.readAsStringAsync.mockResolvedValue('content');
+    const options: ExpoFsClientOptions = {
+      paths: createPaths({
+        documentDirectory: DOCUMENT_DIRECTORY,
+        repoDirName: 'notes',
+      }),
+      legacyFs: fake.legacyFs,
+      namespace: 'test',
+    };
+    const result = createExpoFsClient(options);
+    // @ts-expect-error wide options are not statically Promise-only
+    const promiseOnly: Promise<ExpoFsClient> = result;
+    expect(promiseOnly).toBe(result);
+    expect(result).not.toBeInstanceOf(Promise);
+    await expect(
+      (await result).promises.readFile('x', { encoding: 'utf8' }),
+    ).resolves.toBe('content');
+  });
+});
+
+describe('native Expo verification regressions', () => {
+  test('writeFile honors a base64 string encoding option', async () => {
+    const { fs, paths, fake } = await makeClient();
+    await fs.writeFile('x', 'QUJD', 'base64');
+    expect(fake.writeAsStringAsync).toHaveBeenCalledWith(
+      paths.toUri(`${paths.workDir}/x`),
+      'QUJD',
+      { encoding: 'base64' },
+    );
+  });
+
+  test('ambiguous native mkdir failures are not swallowed without a verified directory', async () => {
+    const { fs, fake } = await makeClient();
+    fake.makeDirectoryAsync.mockRejectedValue(
+      new Error(
+        "Directory 'file:///docs/notes/work' could not be created or already exists",
+      ),
+    );
+    fake.getInfoAsync.mockResolvedValue({ exists: false });
+
+    await expect(fs.writeFile('x', 'x')).rejects.toThrow(
+      'could not be created or already exists',
+    );
+    await expect(fs.rename('old', 'nested/new')).rejects.toThrow(
+      'could not be created or already exists',
+    );
+    expect(fake.writeAsStringAsync).not.toHaveBeenCalled();
+    expect(fake.moveAsync).not.toHaveBeenCalled();
+  });
+
+  test('scoped diagnostics redact canonical and URI-encoded native credentials', async () => {
+    const token = 'a@b +%ü';
+    const representations = [
+      token,
+      encodeURIComponent(token),
+      encodeURI(token),
+    ];
+    for (const representation of representations) {
+      const d = makeDiagnostics();
+      const { client, fake } = await makeClient(d.observer);
+      const scoped = client.withDiagnosticSecrets([token]);
+      fake.makeDirectoryAsync.mockRejectedValue(
+        new Error(
+          `Directory 'file:///docs/${representation}' could not be created or already exists`,
+        ),
+      );
+      fake.getInfoAsync.mockResolvedValue({ exists: false });
+
+      await expect(scoped.promises.writeFile('x', 'x')).rejects.toThrow();
+      expect(d.entries).toHaveLength(1);
+      const serialized = JSON.stringify(d.entries);
+      expect(serialized).not.toContain(token);
+      expect(serialized).not.toContain(encodeURIComponent(token));
+      expect(serialized).not.toContain(encodeURI(token));
+    }
   });
 });

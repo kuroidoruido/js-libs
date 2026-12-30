@@ -64,7 +64,7 @@ The composed object SHALL satisfy every `git-core` primitive plus generic worktr
 
 ### Requirement: Runtime and credential boundaries
 
-The package SHALL keep Expo-dependent imports inside explicit Expo subpaths and SHALL NOT own Angular injection, SecureStore, `ConnectionInfo`, credential keys, application loggers or PAL workflows.
+The package SHALL keep Expo-dependent imports inside explicit Expo subpaths and SHALL NOT own Angular injection, SecureStore, `ConnectionInfo`, credential keys, application loggers or PAL workflows. Diagnostic redaction SHALL be operation-scoped and SHALL NOT persist credentials in the composed port.
 
 #### Scenario: Dependency and entry-point scan
 
@@ -74,4 +74,4 @@ The package SHALL keep Expo-dependent imports inside explicit Expo subpaths and 
 #### Scenario: Credentials remain caller-owned
 
 - **WHEN** a composed operation receives credentials from its caller
-- **THEN** they pass only to the requested Git authentication flow and no credential value is persisted or emitted in diagnostics
+- **THEN** they pass only to the requested Git authentication flow and temporary filesystem/HTTP redaction scopes, and no credential value is persisted or emitted in diagnostics or response previews

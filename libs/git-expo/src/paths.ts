@@ -35,13 +35,22 @@ export function parentDir(p: string): string {
   return i > 0 ? p.slice(0, i) : '/';
 }
 
+/** Encode each path segment while preserving `/` separators. */
+function encodePathSegments(path: string): string {
+  return path
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
 /** Caller-supplied identity and layout for one repository sandbox. */
 export interface PathFactoryOptions {
   /**
    * The Expo document directory URI, exactly as `expo-file-system/legacy`
    * provides it (properly encoded, possibly double-encoded in Expo Go).
    * `undefined`/`null`/empty fall back to the documented empty-directory
-   * behavior: relative repository paths and segment-encoded `file://` URIs.
+   * behavior: relative repository paths and segment-encoded absolute
+   * `file:///…` URIs.
    */
   readonly documentDirectory?: string | null;
   /** Repository directory name inside the document directory (required; no hardcoded application name). */
@@ -72,8 +81,9 @@ export interface ExpoPaths {
   resolvePath(p: string): string;
   /**
    * Map a plain decoded path back onto an Expo `file://` URI: existing file
-   * URIs pass through, paths under the decoded document directory map onto
-   * Expo's own encoded document URI, and other paths are segment-encoded.
+   * URIs pass through, paths under the decoded document directory preserve
+   * Expo's encoded prefix and encode the decoded suffix segment by segment,
+   * and other paths are segment-encoded. Relative fallbacks use `file:///…`.
    */
   toUri(p: string): string;
 }
@@ -99,9 +109,14 @@ export function createPaths(options: PathFactoryOptions): ExpoPaths {
   const toUri = (p: string): string => {
     if (p.startsWith('file://')) return p;
     if (documentPath && p.startsWith(documentPath)) {
-      return `${documentUri}${p.slice(documentPath.length)}`;
+      // Keep Expo's own encoded prefix byte-for-byte, but encode the decoded
+      // suffix too: spaces, @, % and Unicode must not leak into the URI.
+      return `${documentUri}${encodePathSegments(p.slice(documentPath.length))}`;
     }
-    return `file://${p.split('/').map(encodeURIComponent).join('/')}`;
+    // Relative fallback paths still need an absolute file URI path; without
+    // the leading slash the first segment would become the URI authority.
+    const absolutePath = p.startsWith('/') ? p : `/${p}`;
+    return `file://${encodePathSegments(absolutePath)}`;
   };
 
   return {

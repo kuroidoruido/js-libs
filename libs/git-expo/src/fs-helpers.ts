@@ -33,18 +33,30 @@ export interface FsStats {
  * an `ENOENT` error; every unrelated error passes through unchanged.
  */
 export function toFsError(err: unknown, path: string): Error {
-  const e = err as { code?: string; message?: string } | null;
-  const message = e?.message ?? '';
+  const e = err as { code?: string; message?: string } | null | undefined;
+  const message =
+    typeof e?.message === 'string'
+      ? e.message
+      : typeof err === 'string'
+        ? err
+        : '';
   if (
     e?.code === 'ENOENT' ||
-    /FileNotFoundException|ENOENT|No such file/i.test(message)
+    /FileNotFoundException|ENOENT|No such file|could not be found|does(?:n't| not) exist/i.test(
+      message,
+    )
   ) {
     return Object.assign(
       new Error(`ENOENT: no such file or directory, '${path}'`),
       { code: 'ENOENT' },
     );
   }
-  return e as Error;
+  if (err === null || err === undefined) {
+    return Object.assign(new Error('Unknown filesystem error'), {
+      cause: err,
+    });
+  }
+  return err as Error;
 }
 
 /**

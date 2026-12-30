@@ -17,12 +17,12 @@ The package SHALL expose URI, path, filesystem-error and stats helpers from a ro
 
 ### Requirement: URI decoding and encoding
 
-The package SHALL strip `file://` and repeatedly decode URI paths until stable, preserve invalid escapes, pass existing file URIs through, and encode path segments when constructing Expo URIs.
+The package SHALL strip `file://` and repeatedly decode URI paths until stable, preserve invalid escapes, pass existing file URIs through, and encode path segments when constructing Expo URIs, including decoded suffixes under an encoded document prefix. Relative empty-directory fallbacks SHALL use absolute `file:///…` paths rather than treating the first segment as a URI authority.
 
 #### Scenario: Double-encoded Expo Go path
 
-- **WHEN** a document URI contains double-encoded characters such as `%2540`
-- **THEN** decoding reaches the stable decoded path and encoding maps it back to the corresponding Expo URI
+- **WHEN** a document URI contains double-encoded characters such as `%2540`, including a decoded suffix with spaces, `@`, `%` or Unicode
+- **THEN** decoding reaches the stable decoded path and encoding preserves the Expo prefix while encoding every suffix segment
 
 #### Scenario: Invalid escape and existing file URI
 
@@ -40,12 +40,12 @@ The package SHALL create repository, Git and worktree paths from caller-supplied
 
 #### Scenario: Relative and missing document directory
 
-- **WHEN** a caller resolves `.` or a child path, including when `documentDirectory` is undefined or empty
-- **THEN** resolution remains anchored at the generated worktree and URI construction follows the documented empty-directory fallback
+- **WHEN** a caller resolves `.` or a child path, including when `documentDirectory` is undefined, null or empty
+- **THEN** resolution remains anchored at the generated worktree and relative fallback URIs use an absolute `file:///…` path with encoded segments
 
 ### Requirement: Filesystem error and stats mapping
 
-The package SHALL map Expo missing-file errors to Node-style `ENOENT`, preserve unrelated errors, and convert structural Expo file information to Node-compatible stats with consistent modes and timestamps.
+The package SHALL map Expo missing-file errors to Node-style `ENOENT` for resolved and rejected LegacyFS results, preserve unrelated errors, and convert structural Expo file information to Node-compatible stats with consistent modes and timestamps.
 
 #### Scenario: Missing-file variants
 
@@ -59,7 +59,7 @@ The package SHALL map Expo missing-file errors to Node-style `ENOENT`, preserve 
 
 ### Requirement: Expo file and directory operations
 
-The injectable Expo filesystem client SHALL preserve UTF-8 and base64 reads/writes, create parents before writes and renames, tolerate existing parents, make deletion idempotent and explicitly import `Buffer` rather than relying on a global.
+The injectable Expo filesystem client SHALL preserve UTF-8 and base64 reads/writes (including Node's string encoding form), create parents before writes and renames, tolerate only already-existing parents, surface other parent failures, make deletion idempotent and explicitly import `Buffer` rather than relying on a global.
 
 #### Scenario: Text and binary round trip
 
@@ -69,7 +69,12 @@ The injectable Expo filesystem client SHALL preserve UTF-8 and base64 reads/writ
 #### Scenario: Parent creation and deletion
 
 - **WHEN** a write or rename targets a missing parent, or deletion targets an existing or missing path
-- **THEN** required parents are created in order, existing parents are tolerated and deletion remains idempotent
+- **THEN** required parents are created in order, existing parents are tolerated and deletion remains idempotent, including a rejected `ENOENT`
+
+#### Scenario: Unexpected parent failure
+
+- **WHEN** parent creation rejects with permission, quota or another non-duplicate error during write or rename
+- **THEN** the error is mapped and surfaced, the write or move is not attempted, and one unexpected-failure diagnostic is emitted
 
 ### Requirement: Metadata and unsupported operations
 
@@ -77,8 +82,8 @@ The client SHALL implement `stat` and `lstat` with the documented stats mapping 
 
 #### Scenario: Metadata lookup
 
-- **WHEN** stat or lstat succeeds or reports a missing path
-- **THEN** the result follows the stats contract or the mapped `ENOENT` behavior
+- **WHEN** stat or lstat succeeds, resolves `{ exists: false }`, or rejects with an Expo missing-file error
+- **THEN** the result follows the stats contract or the mapped `ENOENT` behavior without an unexpected-failure diagnostic
 
 #### Scenario: Unsupported links and invalid probes
 
@@ -87,12 +92,12 @@ The client SHALL implement `stat` and `lstat` with the documented stats mapping 
 
 ### Requirement: Filesystem diagnostics
 
-The client SHALL emit caller-namespaced structured diagnostics for unexpected filesystem failures and SHALL NOT require an application logger or emit credential values.
+The client SHALL emit caller-namespaced structured diagnostics for unexpected filesystem failures and SHALL NOT require an application logger or emit credential values. Its `withDiagnosticSecrets` seam SHALL redact supplied values from error messages and paths for one operation without storing credentials in the base client.
 
 #### Scenario: Unexpected failure
 
-- **WHEN** an unexpected filesystem operation fails
-- **THEN** one diagnostic identifies the operation and path before the error is rethrown
+- **WHEN** an unexpected filesystem operation fails, including when a scoped error message or path contains a supplied credential
+- **THEN** one diagnostic identifies the operation and redacted path before the error is rethrown, and serialized entries contain no credential value
 
 #### Scenario: Expected silent failures
 

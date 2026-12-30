@@ -84,3 +84,23 @@ describe('toStats', () => {
     expect(stats.mtime.getTime()).toBe(0);
   });
 });
+
+describe('native filesystem error shapes', () => {
+  test.each([
+    "Uri 'file:///x' doesn't exist or isn't a directory",
+    "File 'file:///x' could not be deleted because it could not be found",
+    "File 'file:///x' does not exist",
+    "Directory 'file:///x' does not exist",
+  ])('maps native missing-path wording to ENOENT: %s', (message) => {
+    expect(toFsError(new Error(message), '/x')).toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  test.each([null, undefined])(
+    'normalizes a nullish rejection instead of causing a secondary TypeError: %s',
+    (value) => {
+      expect(toFsError(value, '/x')).toBeInstanceOf(Error);
+    },
+  );
+});

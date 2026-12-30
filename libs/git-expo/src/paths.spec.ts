@@ -186,3 +186,35 @@ describe('createPaths', () => {
     );
   });
 });
+
+describe('URI regression coverage', () => {
+  test('encodes decoded suffix segments while preserving the Expo document prefix', () => {
+    const paths = createPaths({
+      documentDirectory: DOCUMENT_DIRECTORY,
+      repoDirName: 'notes',
+    });
+    expect(paths.toUri(`${paths.workDir}/a b@c%ü`)).toBe(
+      `${DOCUMENT_DIRECTORY}notes/work/a%20b%40c%25%C3%BC`,
+    );
+  });
+
+  test('encodes suffixes after a double-encoded document prefix', () => {
+    const doubleEncoded =
+      'file:///data/user/0/com.foo%2540bar/files/Documents/';
+    const paths = createPaths({
+      documentDirectory: doubleEncoded,
+      repoDirName: 'notes',
+    });
+    expect(paths.toUri(`${paths.workDir}/a b@c`)).toBe(
+      `${doubleEncoded}notes/work/a%20b%40c`,
+    );
+  });
+
+  test('uses an absolute file URI path for relative empty-directory fallbacks', () => {
+    for (const documentDirectory of [undefined, null, '']) {
+      const paths = createPaths({ documentDirectory, repoDirName: 'notes' });
+      expect(paths.toUri(paths.resolvePath('x'))).toBe('file:///notes/work/x');
+      expect(paths.toUri('notes/work/a b')).toBe('file:///notes/work/a%20b');
+    }
+  });
+});

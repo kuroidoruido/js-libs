@@ -15,7 +15,12 @@ import type { HttpClient } from 'isomorphic-git';
 import { createPaths } from './paths';
 import type { ExpoFileInfo } from './fs-helpers';
 import type { LegacyFileSystem } from './fs';
-import { composeExpoGitPort, createExpoGitPort, type ExpoGitPort } from './git';
+import {
+  composeExpoGitPort,
+  createExpoGitPort,
+  type ExpoGitPort,
+  type ExpoGitPortOptions,
+} from './git';
 
 // Composition tests for the /git port through the internal structural-port
 // seam. The structural port and the LegacyFS API are injected fakes — no Expo
@@ -141,6 +146,7 @@ function makeFakeLegacyFs() {
     writeAsStringAsync,
     makeDirectoryAsync,
     deleteAsync,
+    getInfoAsync,
   };
 }
 
@@ -592,5 +598,55 @@ describe('createExpoGitPort overload contract', () => {
     expect(port).not.toBeInstanceOf(Promise);
     expect(loadLegacyFs).not.toHaveBeenCalled();
     expect(createHttp).not.toHaveBeenCalled();
+  });
+});
+
+describe('wide factory options type safety', () => {
+  test('wide ExpoGitPortOptions returns an explicit union, never an unsound Promise-only type', () => {
+    const fake = makeFakeLegacyFs();
+    const options: ExpoGitPortOptions = {
+      documentDirectory: DOCUMENT_DIRECTORY,
+      repoDirName: 'notes',
+      remoteName: 'origin',
+      namespace: 'test',
+      legacyFs: fake.legacyFs,
+      http: { request: vi.fn() },
+    };
+    const result = createExpoGitPort(options);
+    // @ts-expect-error wide options are not statically Promise-only
+    const promiseOnly: Promise<ExpoGitPort> = result;
+    expect(promiseOnly).toBe(result);
+    expect(result).not.toBeInstanceOf(Promise);
+  });
+});
+
+describe('native sandbox reset regressions', () => {
+  test('reset tolerates only verified existing directories and missing deletions', async () => {
+    const { composed, fake } = makeComposed();
+    fake.makeDirectoryAsync.mockRejectedValue(
+      new Error(
+        "Directory 'file:///docs/notes' could not be created or already exists",
+      ),
+    );
+    fake.deleteAsync.mockRejectedValue(
+      new Error("File 'file:///docs/notes/repo.git' could not be found"),
+    );
+    fake.getInfoAsync.mockResolvedValue({ exists: true, isDirectory: true });
+
+    await expect(composed.resetSandbox()).resolves.toBeUndefined();
+    await expect(composed.resetSandbox()).resolves.toBeUndefined();
+  });
+
+  test('reset surfaces an ambiguous mkdir failure when no directory exists', async () => {
+    const { composed, fake } = makeComposed();
+    fake.makeDirectoryAsync.mockRejectedValue(
+      new Error(
+        "Directory 'file:///docs/notes' could not be created or already exists",
+      ),
+    );
+    fake.getInfoAsync.mockResolvedValue({ exists: false });
+    await expect(composed.resetSandbox()).rejects.toThrow(
+      'could not be created or already exists',
+    );
   });
 });

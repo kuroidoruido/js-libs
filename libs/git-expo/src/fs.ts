@@ -9,6 +9,7 @@
  */
 import { Buffer } from 'buffer';
 import { emitDiagnostic, type DiagnosticOptions } from '@anthonypena/git-core';
+import { expandDiagnosticSecrets } from '@anthonypena/git-isomorphic';
 import { parentDir, type ExpoPaths } from './paths';
 import {
   toFsError,
@@ -82,6 +83,11 @@ export type ExpoFsClientOptionsWithLegacyFs = ExpoFsClientOptions & {
   readonly legacyFs: LegacyFileSystem;
 };
 
+/** Options statically known to omit LegacyFS: the asynchronous overload. */
+export type ExpoFsClientOptionsWithoutLegacyFs = ExpoFsClientOptions & {
+  readonly legacyFs?: undefined;
+};
+
 /**
  * @internal The built-in Expo default LegacyFS loader, loaded lazily.
  * Overridable through the @internal `defaults.loadLegacyFs` test seam.
@@ -115,38 +121,100 @@ export interface ExpoFsPromises {
 
 export interface ExpoFsClient {
   readonly promises: ExpoFsPromises;
+  /**
+   * Return a lightweight client sharing the same LegacyFS and paths, with
+   * operation-scoped values redacted from diagnostics. The base client keeps
+   * no credential values; the composed Git port uses this seam per call.
+   */
+  readonly withDiagnosticSecrets: (secrets: readonly string[]) => ExpoFsClient;
 }
 
 /** Read the `encoding` option out of an unknown probe argument, if present. */
 function readEncoding(options: unknown): string | undefined {
+  // Node's fs accepts readFile(path, 'utf8') as well as an options object.
+  if (typeof options === 'string') return options;
   if (typeof options !== 'object' || options === null) return undefined;
   if (!('encoding' in options)) return undefined;
   const { encoding } = options;
   return typeof encoding === 'string' ? encoding : undefined;
 }
 
+async function isExistingDirectory(
+  legacyFs: LegacyFileSystem,
+  uri: string,
+): Promise<boolean> {
+  try {
+    const info = await legacyFs.getInfoAsync(uri);
+    return info.exists && info.isDirectory === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Create a directory, tolerating rejection only when the target is verified to
+ * be an existing directory. Expo's native mkdir error wording also covers
+ * permission, quota and I/O failures, so message matching is not sufficient.
+ * @internal Shared with the composed sandbox reset.
+ */
+export async function ensureExpoDirectory(
+  legacyFs: LegacyFileSystem,
+  uri: string,
+): Promise<void> {
+  try {
+    await legacyFs.makeDirectoryAsync(uri, { intermediates: true });
+  } catch (err) {
+    if (await isExistingDirectory(legacyFs, uri)) return;
+    throw err;
+  }
+}
+
+/** Delete idempotently, including a native missing-path rejection. @internal */
+export async function deleteExpoIdempotent(
+  legacyFs: LegacyFileSystem,
+  uri: string,
+  path: string,
+): Promise<void> {
+  try {
+    await legacyFs.deleteAsync(uri, { idempotent: true });
+  } catch (err) {
+    const mapped = toFsError(err, path);
+    if ((mapped as { code?: unknown } | null)?.code === 'ENOENT') return;
+    throw mapped;
+  }
+}
+
 /**
  * Shared synchronous builder: create the promises-style Expo filesystem client
  * over the supplied path closures and an already-resolved LegacyFS API.
  *
- * Behavior preserved from the extracted adapter: UTF-8 versus base64
- * reads/writes with an explicit `Buffer` import, parent creation before
- * writes and renames (existing parents tolerated), idempotent `rmdir`/`unlink`,
- * `moveAsync` rename, stat/lstat mapping, and unsupported readlink/symlink.
- * A single operation wrapper emits one structured `git.fs` diagnostic through
- * `@anthonypena/git-core` for unexpected failures and stays silent for the
- * expected `ENOENT` and `ERR_INVALID_ARG_TYPE` probes.
+ * UTF-8 versus base64 reads/writes use an explicit `Buffer` import and accept
+ * Node's string encoding form. Parents are created before writes and renames;
+ * only already-existing parents are tolerated. LegacyFS rejections are mapped
+ * through `toFsError`, deletion is idempotent, and stat/lstat mapping and
+ * unsupported readlink/symlink behavior are preserved. A single operation
+ * wrapper emits one structured `git.fs` diagnostic through `@anthonypena/git-core`
+ * for unexpected failures and stays silent for expected `ENOENT` and
+ * `ERR_INVALID_ARG_TYPE` probes.
  */
 function buildExpoFsClient(
   options: ExpoFsClientOptions,
   legacyFs: LegacyFileSystem,
+  diagnosticSecrets: readonly string[] = [],
 ): ExpoFsClient {
   const { resolvePath, toUri } = options.paths;
+  const expandedSecrets = expandDiagnosticSecrets(diagnosticSecrets);
 
   const argTypeError = () =>
     Object.assign(new TypeError('The "path" argument must be of type string'), {
       code: 'ERR_INVALID_ARG_TYPE',
     });
+
+  const makeParent = (path: string): Promise<void> =>
+    ensureExpoDirectory(legacyFs, toUri(parentDir(path)));
+
+  const deleteIdempotent = (path: string): Promise<void> =>
+    deleteExpoIdempotent(legacyFs, toUri(path), path);
 
   const readFile = async (
     rawPath: unknown,
@@ -170,32 +238,43 @@ function buildExpoFsClient(
     }
   };
 
-  const writeFile = async (rawPath: unknown, data: unknown): Promise<void> => {
+  const writeFile = async (
+    rawPath: unknown,
+    data: unknown,
+    rawOptions?: unknown,
+  ): Promise<void> => {
     if (typeof rawPath !== 'string') throw argTypeError();
     if (typeof data !== 'string' && !(data instanceof Uint8Array))
       throw argTypeError();
     const path = resolvePath(rawPath);
-    await legacyFs
-      .makeDirectoryAsync(toUri(parentDir(path)), { intermediates: true })
-      .catch(() => undefined);
-    if (typeof data === 'string') {
-      await legacyFs.writeAsStringAsync(toUri(path), data, {
-        encoding: 'utf8',
-      });
-    } else {
-      await legacyFs.writeAsStringAsync(
-        toUri(path),
-        Buffer.from(data).toString('base64'),
-        { encoding: 'base64' },
-      );
+    try {
+      await makeParent(path);
+      if (typeof data === 'string') {
+        await legacyFs.writeAsStringAsync(toUri(path), data, {
+          encoding: readEncoding(rawOptions) === 'base64' ? 'base64' : 'utf8',
+        });
+      } else {
+        await legacyFs.writeAsStringAsync(
+          toUri(path),
+          Buffer.from(data).toString('base64'),
+          { encoding: 'base64' },
+        );
+      }
+    } catch (err) {
+      throw toFsError(err, path);
     }
   };
 
   const mkdir = async (rawPath: unknown): Promise<void> => {
     if (typeof rawPath !== 'string') throw argTypeError();
-    await legacyFs.makeDirectoryAsync(toUri(resolvePath(rawPath)), {
-      intermediates: true,
-    });
+    const path = resolvePath(rawPath);
+    try {
+      await legacyFs.makeDirectoryAsync(toUri(path), {
+        intermediates: true,
+      });
+    } catch (err) {
+      throw toFsError(err, path);
+    }
   };
 
   const readdir = async (rawPath: unknown): Promise<string[]> => {
@@ -210,16 +289,12 @@ function buildExpoFsClient(
 
   const rmdir = async (rawPath: unknown): Promise<void> => {
     if (typeof rawPath !== 'string') throw argTypeError();
-    await legacyFs.deleteAsync(toUri(resolvePath(rawPath)), {
-      idempotent: true,
-    });
+    await deleteIdempotent(resolvePath(rawPath));
   };
 
   const unlink = async (rawPath: unknown): Promise<void> => {
     if (typeof rawPath !== 'string') throw argTypeError();
-    await legacyFs.deleteAsync(toUri(resolvePath(rawPath)), {
-      idempotent: true,
-    });
+    await deleteIdempotent(resolvePath(rawPath));
   };
 
   const rename = async (rawSrc: unknown, rawDst: unknown): Promise<void> => {
@@ -227,9 +302,11 @@ function buildExpoFsClient(
       throw argTypeError();
     const src = resolvePath(rawSrc);
     const dst = resolvePath(rawDst);
-    await legacyFs
-      .makeDirectoryAsync(toUri(parentDir(dst)), { intermediates: true })
-      .catch(() => undefined);
+    try {
+      await makeParent(dst);
+    } catch (err) {
+      throw toFsError(err, parentDir(dst));
+    }
     try {
       await legacyFs.moveAsync({ from: toUri(src), to: toUri(dst) });
     } catch (err) {
@@ -237,27 +314,30 @@ function buildExpoFsClient(
     }
   };
 
-  const stat = async (rawPath: unknown): Promise<FsStats> => {
+  const getStats = async (
+    rawPath: unknown,
+    operation: 'stat' | 'lstat',
+  ): Promise<FsStats> => {
     if (typeof rawPath !== 'string') throw argTypeError();
     const path = resolvePath(rawPath);
-    const info = await legacyFs.getInfoAsync(toUri(path));
-    if (!info.exists)
-      throw Object.assign(new Error(`ENOENT: stat '${path}'`), {
-        code: 'ENOENT',
-      });
-    return toStats(info);
+    try {
+      const info = await legacyFs.getInfoAsync(toUri(path));
+      if (!info.exists) {
+        throw Object.assign(new Error(`ENOENT: ${operation} '${path}'`), {
+          code: 'ENOENT',
+        });
+      }
+      return toStats(info);
+    } catch (err) {
+      throw toFsError(err, path);
+    }
   };
 
-  const lstat = async (rawPath: unknown): Promise<FsStats> => {
-    if (typeof rawPath !== 'string') throw argTypeError();
-    const path = resolvePath(rawPath);
-    const info = await legacyFs.getInfoAsync(toUri(path));
-    if (!info.exists)
-      throw Object.assign(new Error(`ENOENT: lstat '${path}'`), {
-        code: 'ENOENT',
-      });
-    return toStats(info);
-  };
+  const stat = (rawPath: unknown): Promise<FsStats> =>
+    getStats(rawPath, 'stat');
+
+  const lstat = (rawPath: unknown): Promise<FsStats> =>
+    getStats(rawPath, 'lstat');
 
   const readlink = async (): Promise<never> => {
     throw new Error('symlinks not supported');
@@ -280,16 +360,20 @@ function buildExpoFsClient(
       } catch (err) {
         const code = (err as { code?: unknown } | null)?.code;
         if (code !== 'ENOENT' && code !== 'ERR_INVALID_ARG_TYPE') {
-          emitDiagnostic(options, {
-            level: 'error',
-            scope: 'git.fs',
-            message: `filesystem operation failed: ${op}`,
-            error: err,
-            details: {
-              op,
-              path: typeof args[0] === 'string' ? args[0] : String(args[0]),
+          emitDiagnostic(
+            options,
+            {
+              level: 'error',
+              scope: 'git.fs',
+              message: `filesystem operation failed: ${op}`,
+              error: err,
+              details: {
+                op,
+                path: typeof args[0] === 'string' ? args[0] : String(args[0]),
+              },
             },
-          });
+            expandedSecrets,
+          );
         }
         throw err;
       }
@@ -309,7 +393,11 @@ function buildExpoFsClient(
     readlink: withDiagnostics('readlink', readlink),
     symlink: withDiagnostics('symlink', symlink),
   };
-  return { promises };
+  return {
+    promises,
+    withDiagnosticSecrets: (secrets) =>
+      buildExpoFsClient(options, legacyFs, [...diagnosticSecrets, ...secrets]),
+  };
 }
 
 /**
@@ -326,23 +414,21 @@ function buildExpoFsClient(
  *   `defaults.loadLegacyFs` test seam) loads `expo-file-system/legacy` lazily
  *   on invocation and a `Promise<ExpoFsClient>` is returned.
  *
- * Static-versus-runtime corner: the returned type follows the STATIC options
- * type, while dispatch checks `legacyFs` at RUNTIME. A wide-typed
- * `ExpoFsClientOptions` variable that happens to contain `legacyFs` is typed as
- * `Promise<ExpoFsClient>` yet returns a direct `ExpoFsClient` at runtime, so
- * calling `.then()` on such a wide-typed call is unsafe. For synchronous calls,
- * pass an object literal or annotate the options as
- * `ExpoFsClientOptionsWithLegacyFs`; otherwise simply use `await`, which is
- * safe for both branches. `await` also keeps existing
- * `await createExpoFsClient(...)` callers working unchanged. No static Expo
- * import is added and the pure root is unaffected.
+ * A wide-typed `ExpoFsClientOptions` variable returns the explicit union
+ * `ExpoFsClient | Promise<ExpoFsClient>`, because its runtime contents determine
+ * the branch. Use `ExpoFsClientOptionsWithLegacyFs` for a direct client or
+ * `ExpoFsClientOptionsWithoutLegacyFs` for a Promise; `await` remains safe for
+ * every form. No static Expo import is added and the pure root is unaffected.
  */
 export function createExpoFsClient(
   options: ExpoFsClientOptionsWithLegacyFs,
 ): ExpoFsClient;
 export function createExpoFsClient(
-  options: ExpoFsClientOptions,
+  options: ExpoFsClientOptionsWithoutLegacyFs,
 ): Promise<ExpoFsClient>;
+export function createExpoFsClient(
+  options: ExpoFsClientOptions,
+): ExpoFsClient | Promise<ExpoFsClient>;
 export function createExpoFsClient(
   options: ExpoFsClientOptions,
 ): ExpoFsClient | Promise<ExpoFsClient> {

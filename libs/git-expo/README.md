@@ -1,6 +1,6 @@
 # @anthonypena/git-expo
 
-**Experimental — version `0.1.0`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
+**Experimental — version `0.1.1`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
 
 Expo filesystem client and composed Git port for `@anthonypena/git-core`, built on `@anthonypena/git-isomorphic`. Every Expo boundary — the document directory, the repository identity, the LegacyFS API, the HTTP client and the diagnostic observer — is injected by the caller; nothing is hardcoded to an application, and no singleton is exported.
 
@@ -18,13 +18,11 @@ Only the `/fs` and `/git` subpaths reference Expo, and only through a lazy defau
 
 ### npm
 
-After an explicitly approved publication:
-
 ```bash
 npm install @anthonypena/git-expo
 ```
 
-No publication is performed by the current change.
+The initial `0.1.0` release was published after explicit approval. Any corrective version remains a separately approved publication gate.
 
 ### Local `file://` or `npm link`
 
@@ -175,7 +173,7 @@ See [Build and validation](#build-and-validation) for the real local-remote inte
 
 - `decodeUriPath(uri)` — strip `file://` and percent-decode until stable; invalid escapes are preserved rather than throwing.
 - `parentDir(p)` — the parent directory of a path, without importing `path`.
-- `createPaths(options)` — the parameterized path factory. `options`: `documentDirectory` (nullable; empty/undefined falls back to relative paths and segment-encoded URIs), required `repoDirName`, optional `gitDirName` (default `repo.git`) and `workDirName` (default `work`). Returns `{ documentUri, documentPath, repoDir, gitDir, workDir, resolvePath, toUri }`. `resolvePath` passes absolute paths through (trailing slashes and a trailing `/.` removed) and anchors workdir-relative paths at the generated worktree; `toUri` passes existing `file://` URIs through, maps decoded document-path prefixes back onto Expo's encoded document URI, and segment-encodes other paths.
+- `createPaths(options)` — the parameterized path factory. `options`: `documentDirectory` (nullable; empty/undefined/null falls back to relative paths and segment-encoded absolute `file:///…` URIs), required `repoDirName`, optional `gitDirName` (default `repo.git`) and `workDirName` (default `work`). Returns `{ documentUri, documentPath, repoDir, gitDir, workDir, resolvePath, toUri }`. `resolvePath` passes absolute paths through (trailing slashes and a trailing `/.` removed) and anchors workdir-relative paths at the generated worktree; `toUri` passes existing `file://` URIs through, preserves Expo's encoded document prefix while segment-encoding the decoded suffix, and segment-encodes other paths. Relative fallback URIs receive a leading `/` so their first segment cannot become a URI authority.
 - `toFsError(err, path)` — map an Expo missing-file failure (by `code` or message) to a Node-style `ENOENT` error; unrelated errors pass through unchanged.
 - `toStats(info)` — convert structural Expo file info to the Node-compatible stats contract (file mode `0o100644`, directory mode `0o40755`, modification time × 1000, aliased timestamps, `size` default `0`).
 - Types: `PathFactoryOptions`, `ExpoPaths`, `ExpoFileInfo`, `FsStats`.
@@ -185,28 +183,29 @@ See [Build and validation](#build-and-validation) for the real local-remote inte
 - `createExpoFsClient(options)` — factory returning a promises-style `ExpoFsClient` (no singleton), with a synchronous/asynchronous **overload contract**:
   - When `options.legacyFs` is supplied (required), the client is built **synchronously** and returned directly as an `ExpoFsClient` (no `Promise`) — this supports synchronous per-mount `useValue` composition in consumers that already hold a statically imported LegacyFS.
   - When `legacyFs` is omitted, the built-in default LegacyFS loader (`defaultLegacyFsLoader`, overridable through the `@internal` `defaults.loadLegacyFs` test seam) loads `expo-file-system/legacy` **lazily on invocation** and a `Promise<ExpoFsClient>` is returned.
-  - **Static-versus-runtime corner:** the returned type follows the _static_ options type while dispatch checks `legacyFs` at _runtime_. A wide-typed `ExpoFsClientOptions` variable that happens to contain `legacyFs` is typed as `Promise<ExpoFsClient>` yet returns a direct `ExpoFsClient`, so calling `.then()` on such a wide-typed call is unsafe. For synchronous calls, pass an object literal or annotate the options as `ExpoFsClientOptionsWithLegacyFs`; otherwise simply use `await`, which is safe for both branches.
+  - **Wide-options safety:** a wide-typed `ExpoFsClientOptions` variable returns `ExpoFsClient | Promise<ExpoFsClient>`, matching the runtime branch instead of unsoundly promising only a Promise. Use `ExpoFsClientOptionsWithLegacyFs` or `ExpoFsClientOptionsWithoutLegacyFs` to narrow the result; `await` is safe for every form.
   - `await` accepts both forms, so existing `await createExpoFsClient(...)` callers keep working unchanged. `options`: `paths` (the pure `resolvePath`/`toUri` closures), optional `legacyFs`, required `namespace` and optional `diagnostics` observer.
-- The client preserves the extracted adapter behavior: UTF-8 versus base64 reads/writes with an explicit `Buffer` import from `buffer`, parent creation before writes and renames (existing parents tolerated), idempotent `rmdir`/`unlink`, `moveAsync` rename, stat/lstat mapping, and unsupported `readlink`/`symlink` (`'symlinks not supported'`). Invalid-argument probes reject cleanly with `ERR_INVALID_ARG_TYPE`.
-- A single operation wrapper emits one structured `git.fs` diagnostic through `@anthonypena/git-core` for unexpected failures (identifying the operation and path) and stays silent for the expected `ENOENT` and `ERR_INVALID_ARG_TYPE` probes. Serialized diagnostics contain no credential value.
+- The client preserves UTF-8 versus base64 reads/writes with an explicit `Buffer` import from `buffer`, including Node's `readFile(path, 'utf8')` form. Parents are created before writes and renames; only already-existing parents are tolerated, while permission/quota/I/O failures surface before the write or move. `rmdir`/`unlink` are idempotent even when a missing-path deletion rejects with `ENOENT`. LegacyFS rejections are mapped through `toFsError`, including stat/lstat, and unsupported `readlink`/`symlink` reject with `'symlinks not supported'`. Invalid-argument probes reject cleanly with `ERR_INVALID_ARG_TYPE`.
+- A single operation wrapper emits one structured `git.fs` diagnostic through `@anthonypena/git-core` for unexpected failures (identifying the operation and path) and stays silent for the expected `ENOENT` and `ERR_INVALID_ARG_TYPE` probes.
+- `client.withDiagnosticSecrets(secrets)` returns a lightweight operation-scoped client sharing the same LegacyFS and paths. It redacts the supplied values from diagnostic error messages and paths; the base client stores no credentials. `createExpoGitPort` uses this seam automatically for each credential-bearing Git operation.
 - The client is structurally assignable to `@anthonypena/git-isomorphic`'s `GitFsClient` without any `as never` cast.
-- Types: `LegacyFileSystem`, `ExpoFsClientOptions`, `ExpoFsClientOptionsWithLegacyFs` (the required-`legacyFs` synchronous-overload options), `ExpoFsClient`, `ExpoFsPromises`, `ExpoFsFunction`, `ExpoFsClientDefaults` (`@internal` test seam).
+- Types: `LegacyFileSystem`, `ExpoFsClientOptions`, `ExpoFsClientOptionsWithLegacyFs` (required-`legacyFs` synchronous options), `ExpoFsClientOptionsWithoutLegacyFs` (statically absent-`legacyFs` asynchronous options), `ExpoFsClient`, `ExpoFsPromises`, `ExpoFsFunction`, `ExpoFsClientDefaults` (`@internal` test seam).
 
 ### `/git` — `@anthonypena/git-expo/git`
 
 - `createExpoGitPort(options)` — factory returning the composed `ExpoGitPort`, with the same synchronous/asynchronous **overload contract**:
   - When `options.legacyFs` is supplied (required), paths/fs/http/port are built **synchronously** and an `ExpoGitPort` is returned directly (no `Promise`) through the same composition path.
   - When `legacyFs` is omitted, the built-in default LegacyFS loader (`defaultLegacyFsLoader`, still async and overridable through the `@internal` `defaults.loadLegacyFs` test seam) loads `expo-file-system/legacy` lazily on invocation and a `Promise<ExpoGitPort>` is returned.
-  - **Static-versus-runtime corner:** the returned type follows the _static_ options type while dispatch checks `legacyFs` at _runtime_. A wide-typed `ExpoGitPortOptions` variable that happens to contain `legacyFs` is typed as `Promise<ExpoGitPort>` yet returns a direct `ExpoGitPort`, so calling `.then()` on such a wide-typed call is unsafe. For synchronous calls, pass an object literal or annotate the options as `ExpoGitPortOptionsWithLegacyFs`; otherwise simply use `await`, which is safe for both branches.
+  - **Wide-options safety:** a wide-typed `ExpoGitPortOptions` variable returns `ExpoGitPort | Promise<ExpoGitPort>`, matching the runtime branch instead of unsoundly promising only a Promise. Use `ExpoGitPortOptionsWithLegacyFs` or `ExpoGitPortOptionsWithoutLegacyFs` to narrow the result; `await` is safe for every form.
   - `await` accepts both forms, so existing `await createExpoGitPort(...)` callers keep working unchanged. Required: `documentDirectory`, `repoDirName`, `remoteName`, `namespace`. Optional: `gitDirName`, `workDirName`, `legacyFs`, `http`, `diagnostics`. No singleton is exported and no application identity is hardcoded.
 - `composeExpoGitPort({ port, paths, legacyFs })` — the internal composition seam: build the composed port around an already-constructed `IsomorphicGitPort` (used by focused delegation tests; the public factory supplies the real `git-isomorphic` implementation).
-- The composed object delegates every `@anthonypena/git-core` primitive plus `listWorkFiles()` and `logPath()` to the `git-isomorphic` port with the same filesystem, directories, HTTP, remote and diagnostics configuration — results and errors pass through unchanged, and no Git algorithm is duplicated. It adds:
+- The composed object delegates every `@anthonypena/git-core` primitive plus `listWorkFiles()` and `logPath()` to the `git-isomorphic` port with the same filesystem, directories, HTTP, remote and diagnostics configuration — results and errors pass through unchanged, and no Git algorithm is duplicated. Credential-bearing calls create temporary scoped filesystem/HTTP clients so filesystem messages/paths and HTTP response previews redact both supplied credential values without shared mutable state or credential persistence. Custom clients without the optional seam own their diagnostics contract. It adds:
   - `resetSandbox()` — create the repository parent, idempotently delete the Git and worktree directories, then recreate both in the current order.
   - `readWorkFile(rel)` — UTF-8 read through LegacyFS, returning `null` on any failure (the one explicitly nullable read).
   - `writeWorkFile(rel, content)` — direct UTF-8 overwrite without implicit parent creation.
   - `makeWorkDir(rel)` — recursive directory creation with parents.
 - The composed object satisfies an app-style extended port (core primitives + sandbox, worktree and debug reads) structurally, without importing the application class.
-- Types: `ExpoGitPort`, `ExpoGitPortOptions`, `ExpoGitPortOptionsWithLegacyFs` (the required-`legacyFs` synchronous-overload options), `ComposeExpoGitPortOptions`, `ExpoGitPortDefaults` (`@internal` test seam).
+- Types: `ExpoGitPort`, `ExpoGitPortOptions`, `ExpoGitPortOptionsWithLegacyFs` (required-`legacyFs` synchronous options), `ExpoGitPortOptionsWithoutLegacyFs` (statically absent-`legacyFs` asynchronous options), `ComposeExpoGitPortOptions`, `ExpoGitPortDefaults` (`@internal` test seam).
 
 ## Dependencies
 
@@ -223,9 +222,9 @@ See [Build and validation](#build-and-validation) for the real local-remote inte
 - The caller supplies the document directory, repository identity, LegacyFS API, HTTP client and diagnostic namespace; the Expo and HTTP defaults exist only inside the `/fs` and `/git` entry points.
 - Real Expo permission-scope and encoded-URI behavior is **an explicit on-device gate** in the consuming app's integration change — it is not validated by this package's Node tests. The Node tests inject fakes and a Node-backed LegacyFS fake.
 - Nullable worktree reads (`readWorkFile`) preserve the characterized `null`-on-failure contract; any observability change requires a separate behavior change.
-- Secure credential storage, `ConnectionInfo`, credential keys and PAL workflows remain consumer responsibilities and are out of scope here.
+- Secure credential storage, `ConnectionInfo`, credential keys and PAL workflows remain consumer responsibilities and are out of scope here. Redaction scopes are temporary operation clients, not a credential store.
 - Real interoperability tests require the system Git (`git http-backend`) on the host; they use a disposable localhost remote and never touch the external network or real credentials.
-- npm publication and native builds are out of scope and remain separately approved gates.
+- Native builds and publication of any corrective version remain separately approved gates.
 
 ## Build and validation
 
@@ -234,13 +233,16 @@ From the `js-libs` workspace root:
 ```bash
 pnpm --filter @anthonypena/git-expo build
 pnpm --filter @anthonypena/git-expo test
+pnpm --filter @anthonypena/git-expo test:node
 pnpm --filter @anthonypena/git-expo test:integration
 pnpm --filter @anthonypena/git-expo typecheck
 pnpm --filter @anthonypena/git-expo lint
 pnpm --filter @anthonypena/git-expo pretty
 ```
 
-`test` runs the pure, fake-LegacyFS, composition and real local Smart HTTP integration tests; `test:integration` runs only the integration layer (`vitest run src/integration`).
+`test` runs the pure, fake-LegacyFS, composition and real local Smart HTTP integration tests, then `test:node`, which rebuilds and executes `scripts/smoke-node.mjs` in plain Node. The smoke imports all three built package exports, checks declarations and shared chunks, verifies the pure-root import graph, exercises URI fallbacks, synchronous/asynchronous factories, operation-scoped filesystem redaction and the composed port with fake LegacyFS/HTTP. `test:integration` runs only the integration layer (`vitest run src/integration`).
+
+The stdin regression suite uses Vitest `describe.each` to run all five cases 10 times (**50 tests**), with isolated fixtures and cleanup for every repetition. This is a native test declaration, not a shell loop or Vitest retry flag. The plain-Node smoke is a permanent default-test gate; run it independently with `test:node`.
 
 ### Real interoperability tests
 

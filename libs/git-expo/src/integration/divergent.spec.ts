@@ -32,7 +32,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   const results = await Promise.allSettled([
-    fixture.stop(),
+    fixture?.stop() ?? Promise.resolve(),
     repo?.cleanup() ?? Promise.resolve(),
   ]);
   const failures = results.flatMap((r) =>

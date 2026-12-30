@@ -38,12 +38,12 @@ Runtime dependencies are `git-core`, `git-isomorphic`, `isomorphic-git` for that
 
 The pure path factory accepts `documentDirectory`, required `repoDirName`, and generic Git/work directory names. It returns the encoded document URI, decoded document path, repository/Git/worktree paths and the `resolvePath`/`toUri` closures.
 
-Preserve the current algorithms exactly:
+Preserve the decoded path layout and the historical prefix mapping, with explicit URI boundary corrections:
 
 - strip `file://` and decode until stable, stopping cleanly on invalid escapes;
 - resolve absolute paths by removing trailing slashes and `/.`, and anchor relative paths at the generated worktree;
-- pass existing file URIs through, map decoded document-path prefixes back onto Expo's encoded document URI, and segment-encode other paths;
-- preserve the empty/undefined `documentDirectory` fallback and `parentDir` behavior.
+- pass existing file URIs through, preserve Expo's encoded document prefix byte-for-byte, and segment-encode the decoded suffix as well as other paths;
+- keep the empty/undefined/null `documentDirectory` fallback and `parentDir` behavior, but give relative fallback paths a leading `/` in their `file:///…` URI so the first segment cannot become an authority.
 
 No path module reads Expo at import time and no application name is embedded.
 
@@ -51,7 +51,9 @@ No path module reads Expo at import time and no application name is embedded.
 
 The `/fs` factory accepts the pure path closures, an optional LegacyFS-compatible API defaulting to `expo-file-system/legacy`, namespace and optional observer. It returns the promises-style client rather than a singleton.
 
-Export pure `toFsError` and `toStats` with structural input types. Preserve UTF-8 versus base64 reads/writes, parent creation before write/rename, idempotent `rmdir`/`unlink`, `moveAsync` rename, stat/lstat mapping and unsupported readlink/symlink errors. Import `Buffer` explicitly from `buffer`.
+Export pure `toFsError` and `toStats` with structural input types. Preserve UTF-8 versus base64 reads/writes, including Node's string encoding form, parent creation before write/rename, `moveAsync` rename, stat/lstat mapping and unsupported readlink/symlink errors. Import `Buffer` explicitly from `buffer`.
+
+Only an already-existing parent is tolerated; permission, quota and other parent failures are mapped and surfaced before any write/move. LegacyFS rejections are normalized through `toFsError` across operations, including stat/lstat, and `rmdir`/`unlink` remain idempotent even when a missing-path deletion rejects with `ENOENT`.
 
 A single operation wrapper emits structured `git.fs` diagnostics through `git-core` for unexpected failures and stays silent for `ENOENT` and `ERR_INVALID_ARG_TYPE` probes. Use structural function types and verify against the `git-isomorphic` filesystem contract; do not use `as never` or recreate the app logger.
 
@@ -83,15 +85,22 @@ A coordinated-consumer design issue required a backward-compatible reconciliatio
 Both factories now use **TypeScript overload signatures over a shared synchronous builder**:
 
 - `createExpoFsClient(options: ExpoFsClientOptionsWithLegacyFs): ExpoFsClient` — when `legacyFs` is supplied (required), the client is built synchronously and returned directly (no `Promise`).
-- `createExpoFsClient(options: ExpoFsClientOptions): Promise<ExpoFsClient>` — when `legacyFs` is omitted, the built-in default LegacyFS loader (`defaultLegacyFsLoader`) loads `expo-file-system/legacy` lazily on invocation and a `Promise` is returned.
+- `createExpoFsClient(options: ExpoFsClientOptionsWithoutLegacyFs): Promise<ExpoFsClient>` — when `legacyFs` is statically omitted, the built-in default LegacyFS loader (`defaultLegacyFsLoader`) loads `expo-file-system/legacy` lazily on invocation and a `Promise` is returned.
 - `createExpoGitPort(options: ExpoGitPortOptionsWithLegacyFs): ExpoGitPort` — when `legacyFs` is supplied, paths/fs/http/port are built synchronously and the port is returned directly through the same composition path.
-- `createExpoGitPort(options: ExpoGitPortOptions): Promise<ExpoGitPort>` — when `legacyFs` is omitted, the built-in default LegacyFS loader (`defaultLegacyFsLoader`, still async) loads `expo-file-system/legacy` lazily and a `Promise` is returned.
+- `createExpoGitPort(options: ExpoGitPortOptionsWithoutLegacyFs): Promise<ExpoGitPort>` — when `legacyFs` is statically omitted, the built-in default LegacyFS loader (`defaultLegacyFsLoader`, still async) loads `expo-file-system/legacy` lazily and a `Promise` is returned.
+- Wide `ExpoFsClientOptions` / `ExpoGitPortOptions` variables return the corresponding explicit direct-value `|` `Promise` union.
 
-Both overloads funnel through one shared synchronous builder (`buildExpoFsClient` / `buildExpoGitPort`), so there is a single composition path. No static Expo import is added and the pure root is unchanged. `await` accepts a direct value, so every existing `await createExpoFsClient(...)` / `await createExpoGitPort(...)` caller keeps working unchanged; only call sites that explicitly required a `Promise` type needed updating (none did beyond the factory signatures themselves). The capability specs do not mandate async and are unchanged.
+All overloads funnel through one shared synchronous builder (`buildExpoFsClient` / `buildExpoGitPort`), so there is a single composition path. No static Expo import is added and the pure root is unchanged. `await` accepts a direct value, so every existing `await createExpoFsClient(...)` / `await createExpoGitPort(...)` caller keeps working unchanged; only call sites that explicitly required a `Promise` type needed updating (none did beyond the factory signatures themselves). The capability specs do not mandate async and are unchanged.
 
-**Static-versus-runtime corner (consumer guidance):** the returned type follows the *static* options type, while dispatch checks `legacyFs` at *runtime*. A wide-typed `ExpoFsClientOptions` / `ExpoGitPortOptions` variable that happens to contain `legacyFs` is therefore typed as `Promise<...>` yet returns a direct value at runtime, so calling `.then()` on such a wide-typed call is unsafe. Consumers should pass an object literal or annotate the options as `ExpoFsClientOptionsWithLegacyFs` / `ExpoGitPortOptionsWithLegacyFs` for synchronous calls, or simply use `await`, which is safe for both branches.
+**Wide-options type safety:** overloads distinguish required LegacyFS (`...OptionsWithLegacyFs` → direct value), statically absent LegacyFS (`...OptionsWithoutLegacyFs` → `Promise`) and wide `...Options` variables (→ explicit direct-value `|` `Promise` union). Runtime dispatch still checks `legacyFs`, but a wide variable is no longer unsoundly typed as Promise-only. Consumers can narrow with the two specific option types or use `await`, which is safe for every branch.
 
 **Default loader versus override:** the built-in Expo default LegacyFS loader is the internal `defaultLegacyFsLoader` (and, for `/git`, a traced `isomorphic-git/http/web` client). It is overridable through the optional `@internal defaults.loadLegacyFs` (and `defaults.createHttp`) test seam — that seam substitutes the built-in default for tests and is not itself the default. To keep the omitted-path lazy default deterministically testable under bare Node, `/fs` gained a minimal `@internal defaults.loadLegacyFs` test seam mirroring the existing `/git` seam.
+
+### 7. Scope diagnostic redaction to each Git operation
+
+The base Expo filesystem client stores no credentials. Its `withDiagnosticSecrets(secrets)` method returns a lightweight client sharing the same LegacyFS and path closures, with those values redacted from error messages and paths. The default traced HTTP client exposes the same seam for URLs and bounded response previews.
+
+`git-isomorphic` detects these optional structural seams and creates a fresh scoped filesystem/HTTP pair for every credential-bearing operation. The credentials therefore remain caller-owned and transient to that operation; no mutable global secret is shared by concurrent operations and no credential vault or application logger is introduced. Custom clients without the seam retain their existing behavior and own their diagnostics contract.
 
 ## Risks / Trade-offs
 
