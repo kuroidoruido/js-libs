@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { cloneRepository } from './clone';
 import { GitPort, type CloneOptions, type ServerRef } from './contracts';
+import { expandDiagnosticSecrets } from './diagnostic-secrets';
 import { GitError } from './errors';
 import { FakeGitPort } from './testing/fake-git-port';
 
@@ -218,6 +219,70 @@ describe('cloneRepository', () => {
     expect(JSON.stringify(diagnostics.emit.mock.calls)).not.toContain(
       'FAKE_TOKEN_NOT_A_SECRET',
     );
+  });
+
+  it('redacts both credential fields and expanded forms without changing the outcome', async () => {
+    const credentials = {
+      username: 'clone-user+ü@example',
+      password: 'päss🔐',
+    };
+    const forms = expandDiagnosticSecrets([
+      credentials.username,
+      credentials.password,
+    ]);
+    const remoteUrl = `https://${encodeURIComponent(credentials.username)}:${encodeURIComponent(credentials.password)}@example.invalid/repo.git`;
+    const { git, options, mocks, diagnostics } = makeClone({
+      listServerRefs: vi
+        .fn()
+        .mockRejectedValue(new GitError('network', forms.join('|'))),
+    });
+
+    await expect(
+      cloneRepository(git, { ...options, credentials, remoteUrl }),
+    ).resolves.toEqual({ ok: false, error: 'network', detail: undefined });
+    expect(mocks.listServerRefs).toHaveBeenCalledWith(remoteUrl, credentials);
+
+    const entries = diagnostics.emit.mock.calls.map(([entry]) => entry);
+    expect(entries[0].details).toEqual({
+      url: 'https://[redacted]:[redacted]@example.invalid/repo.git',
+      repoUsername: '[redacted]',
+      hasToken: true,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const form of forms) expect(serialized).not.toContain(form);
+  });
+
+  it('uses empty fallback for marker collisions without changing clone inputs or outcome', async () => {
+    const credentials = { username: 'red', password: 'acted' };
+    const forms = expandDiagnosticSecrets([
+      credentials.username,
+      credentials.password,
+    ]);
+    const remoteUrl = 'https://red:acted@example.invalid/repo.git';
+    const { git, options, mocks, diagnostics } = makeClone({
+      listServerRefs: vi
+        .fn()
+        .mockRejectedValue(new GitError('network', `fatal ${remoteUrl}`)),
+    });
+
+    await expect(
+      cloneRepository(git, { ...options, credentials, remoteUrl }),
+    ).resolves.toEqual({ ok: false, error: 'network', detail: undefined });
+    expect(mocks.listServerRefs).toHaveBeenCalledWith(remoteUrl, credentials);
+
+    const entries = diagnostics.emit.mock.calls.map(([entry]) => entry);
+    expect(entries[0].details).toEqual({
+      url: 'https://:@example.invalid/repo.git',
+      repoUsername: '',
+      hasToken: true,
+    });
+    const errorEntry = entries[entries.length - 1];
+    expect(errorEntry.details.url).toBe('https://:@example.invalid/repo.git');
+    expect((errorEntry.error as { message: string }).message).toBe(
+      'fatal https://:@example.invalid/repo.git',
+    );
+    const serialized = JSON.stringify(entries);
+    for (const form of forms) expect(serialized).not.toContain(form);
   });
 
   it('runs the README fake-port example', async () => {

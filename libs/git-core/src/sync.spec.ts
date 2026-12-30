@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GitPort, type BranchOptions } from './contracts';
+import { expandDiagnosticSecrets } from './diagnostic-secrets';
 import { GitError } from './errors';
 import { pullRebase, push, syncRepository } from './sync';
 import { FakeGitPort } from './testing/fake-git-port';
@@ -143,6 +144,45 @@ describe('push', () => {
   });
 });
 
+describe('credential diagnostics', () => {
+  it('redacts both fields and expanded forms in direct pull-rebase and push', async () => {
+    const credentials = {
+      username: 'sync-user+ü@example',
+      password: 'päss🔐',
+    };
+    const forms = expandDiagnosticSecrets([
+      credentials.username,
+      credentials.password,
+    ]);
+    const pull = makeSync({
+      fetch: vi
+        .fn()
+        .mockRejectedValue(new GitError('network', forms.join('|'))),
+    });
+    const pushSetup = makeSync({
+      push: vi.fn().mockRejectedValue(new GitError('auth', forms.join('|'))),
+    });
+
+    await expect(
+      pullRebase(pull.git, { ...pull.options, credentials }),
+    ).resolves.toEqual({ ok: false, error: 'network' });
+    await expect(
+      push(pushSetup.git, { ...pushSetup.options, credentials }),
+    ).resolves.toEqual({ ok: false, error: 'auth' });
+    expect(pull.mocks.fetch).toHaveBeenCalledWith('main', credentials, {
+      remoteName: 'origin',
+    });
+    expect(pushSetup.mocks.push).toHaveBeenCalledWith('main', credentials, {
+      remoteName: 'origin',
+    });
+
+    for (const setup of [pull, pushSetup]) {
+      const serialized = JSON.stringify(setup.diagnostics.emit.mock.calls);
+      for (const form of forms) expect(serialized).not.toContain(form);
+    }
+  });
+});
+
 describe('sync workflows', () => {
   it('pulls rebase then pushes and reports the pull result', async () => {
     const { git, options, mocks } = upToDate();
@@ -242,6 +282,40 @@ describe('sync workflows', () => {
       'L',
       { force: true },
     );
+  });
+
+  it('redacts both credential fields during a conflict retry without changing retry behavior', async () => {
+    const credentials = {
+      username: 'retry-user+ü@example',
+      password: 'päss🔐',
+    };
+    const forms = expandDiagnosticSecrets([
+      credentials.username,
+      credentials.password,
+    ]);
+    const rejection = pushRejectedFixture('not-fast-forward');
+    rejection.message += ` ${forms.join('|')}`;
+    const { git, options, mocks, diagnostics } = upToDate({
+      push: vi
+        .fn()
+        .mockRejectedValueOnce(rejection)
+        .mockResolvedValue(undefined),
+    });
+
+    await expect(
+      syncRepository(git, { ...options, credentials }),
+    ).resolves.toEqual({ ok: true, result: 'up-to-date' });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.push).toHaveBeenCalledTimes(2);
+    expect(mocks.push).toHaveBeenNthCalledWith(1, 'main', credentials, {
+      remoteName: 'origin',
+    });
+    expect(mocks.push).toHaveBeenNthCalledWith(2, 'main', credentials, {
+      remoteName: 'origin',
+    });
+
+    const serialized = JSON.stringify(diagnostics.emit.mock.calls);
+    for (const form of forms) expect(serialized).not.toContain(form);
   });
 
   it('returns a retry pull conflict without attempting the second push', async () => {

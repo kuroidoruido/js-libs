@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GitPort } from './contracts';
+import { expandDiagnosticSecrets } from './diagnostic-secrets';
 import { emitDiagnostic } from './diagnostics';
 import { asPullError, asPushError, GitError } from './errors';
 import { FakeGitPort } from './testing/fake-git-port';
@@ -83,6 +84,146 @@ describe('Git contracts', () => {
     expect(entry.details.nested.password).toBeUndefined();
     expect(entry.details.nested.safe).toBe('value');
     expect(JSON.stringify(entry)).not.toContain('FAKE_TOKEN');
+  });
+
+  it('expands raw secrets through recursive diagnostic sanitization', () => {
+    const username = 'user@example +ü';
+    const password = 'päss🔐';
+    const forms = expandDiagnosticSecrets([username, password]);
+    const observer = { emit: vi.fn() };
+    const error = Object.assign(new Error(forms.join('|')), {
+      code: encodeURIComponent(password),
+    });
+    error.name = `failed ${username}`;
+
+    emitDiagnostic(
+      { namespace: 'notes', diagnostics: observer },
+      {
+        level: 'error',
+        scope: 'git.clone',
+        message: forms.join('|'),
+        error,
+        details: {
+          hasToken: true,
+          repoUsername: username,
+          nested: forms.map((value) => ({ value })),
+        },
+      },
+      [username, password],
+    );
+
+    const entry = observer.emit.mock.calls[0][0];
+    const cleanError = entry.error as {
+      name: string;
+      message: string;
+      code: string;
+    };
+    for (const form of forms) {
+      expect(entry.message).not.toContain(form);
+      expect(cleanError.message).not.toContain(form);
+    }
+    expect(cleanError.name).toBe('failed [redacted]');
+    expect(cleanError.code).toBe('[redacted]');
+    expect(entry.details.repoUsername).toBe('[redacted]');
+    expect(entry.details.hasToken).toBe(true);
+    expect(entry.details.nested).toEqual(
+      forms.map(() => ({ value: '[redacted]' })),
+    );
+  });
+
+  it('redacts malformed Unicode without throwing or over-redaction', () => {
+    const secret = 'A\ud800B';
+    const observer = { emit: vi.fn() };
+
+    expect(() =>
+      emitDiagnostic(
+        { namespace: 'notes', diagnostics: observer },
+        {
+          level: 'error',
+          scope: 'git.clone',
+          message: `${secret} safe`,
+          details: { value: secret, safe: 'safe' },
+        },
+        ['', secret],
+      ),
+    ).not.toThrow();
+
+    const entry = observer.emit.mock.calls[0][0];
+    expect(entry.message).toBe('[redacted] safe');
+    expect(entry.details).toEqual({ value: '[redacted]', safe: 'safe' });
+  });
+
+  it('uses empty fallback when markers would expose red and acted', () => {
+    const secrets = ['red', 'acted'];
+    const forms = expandDiagnosticSecrets(secrets);
+    const url = 'https://red:acted@example.invalid/repo.git';
+    const observer = { emit: vi.fn() };
+
+    emitDiagnostic(
+      { namespace: 'notes', diagnostics: observer },
+      {
+        level: 'error',
+        scope: 'git.clone',
+        message: url,
+        details: { repoUsername: 'red', url },
+      },
+      secrets,
+    );
+
+    const entry = observer.emit.mock.calls[0][0];
+    expect(entry.message).toBe('https://:@example.invalid/repo.git');
+    expect(entry.details).toEqual({
+      repoUsername: '',
+      url: 'https://:@example.invalid/repo.git',
+    });
+    for (const form of forms) {
+      expect(entry.message).not.toContain(form);
+      expect(entry.details.repoUsername).not.toContain(form);
+      expect(entry.details.url).not.toContain(form);
+    }
+  });
+
+  it('uses empty fallback for single-character secrets and circular markers', () => {
+    const circular: { self?: unknown } = {};
+    circular.self = circular;
+    const observer = { emit: vi.fn() };
+
+    emitDiagnostic(
+      { namespace: 'notes', diagnostics: observer },
+      {
+        level: 'error',
+        scope: 'git.clone',
+        message: 'a',
+        details: { value: 'a', nested: circular },
+      },
+      ['a'],
+    );
+
+    const entry = observer.emit.mock.calls[0][0];
+    const nested = entry.details.nested as { self: string };
+    expect(entry.message).toBe('');
+    expect(entry.details.value).toBe('');
+    expect(nested.self).not.toContain('a');
+    expect(nested.self).not.toBe('[circular]');
+  });
+
+  it('uses empty fallback when a marker recombines a supplied form', () => {
+    const observer = { emit: vi.fn() };
+
+    emitDiagnostic(
+      { namespace: 'notes', diagnostics: observer },
+      {
+        level: 'error',
+        scope: 'git.clone',
+        message: 'LONG_SECRETX',
+        details: { value: 'LONG_SECRETX' },
+      },
+      ['LONG_SECRET', ']X'],
+    );
+
+    const entry = observer.emit.mock.calls[0][0];
+    expect(entry.message).toBe('X');
+    expect(entry.details.value).toBe('X');
   });
 
   it('maps a structural PushRejectedError to conflict only for not-fast-forward', () => {

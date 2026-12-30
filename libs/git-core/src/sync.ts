@@ -16,7 +16,7 @@ export async function pullRebase(
   const { branch, credentials, remoteName } = options;
   const branchRef = `refs/heads/${branch}`;
   const remoteRef = `refs/remotes/${remoteName}/${branch}`;
-  const secrets = [credentials.password];
+  const secrets = [credentials.username, credentials.password];
   emitDiagnostic(
     options,
     {
@@ -108,7 +108,7 @@ export async function push(
   options: BranchOptions,
 ): Promise<PushOutcome> {
   const { branch, credentials, remoteName } = options;
-  const secrets = [credentials.password];
+  const secrets = [credentials.username, credentials.password];
   try {
     await git.push(branch, credentials, { remoteName });
     const oid = await git.resolveRef(`refs/heads/${branch}`);

@@ -37,7 +37,7 @@ export async function cloneRepository(
   options: CloneOptions,
 ): Promise<CloneOutcome> {
   const { credentials, remoteName, remoteUrl, resetRepository } = options;
-  const secrets = [credentials.password];
+  const secrets = [credentials.username, credentials.password];
   emitDiagnostic(
     options,
     {

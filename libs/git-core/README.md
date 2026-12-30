@@ -1,6 +1,6 @@
 # @anthonypena/git-core
 
-**Experimental — version `0.1.1`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
+**Experimental — version `0.1.2`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
 
 ## Installation
 
@@ -166,6 +166,22 @@ This example runs in `src/write-scheduler.spec.ts`; `flush()` clears the recordi
 
 ## Public API
 
+### `expandDiagnosticSecrets(secrets)`
+
+Returns the non-empty credential representations used by diagnostic redaction: canonical values, URI components and URIs, double-URI-component and form-encoded values, lowercase-percent-component variants, and UTF-8 bytes decoded as latin1. Mixed-percent-case and `encodeURI`-derived case/double forms are not included. Values are deduplicated and sorted longest first so complete credentials are redacted before their substrings. The helper uses plain TypeScript and requires no Node or DOM globals.
+
+```ts
+import { expandDiagnosticSecrets } from '@anthonypena/git-core';
+
+const forms = expandDiagnosticSecrets(['a@b +%ü']);
+console.log(forms.includes('a%40b%20%2B%25%C3%BC')); // true
+console.log(forms.includes('a%2540b%2520%252B%2525%25C3%25BC')); // true
+```
+
+### Diagnostic confidentiality
+
+`cloneRepository`, `pullRebase`, `push`, `syncRepository` and `commitAndSync` supply both `credentials.username` and `credentials.password` to `emitDiagnostic`, which expands them with the helper above before sanitizing messages, errors and nested details. Clone emits `repoUsername` as `[redacted]` when the final marked value contains none of the supplied forms. If the marker would retain or recombine a form, affected credential occurrences are removed with empty replacements instead, so an affected `repoUsername` is empty. `hasToken` remains a boolean. Credential values passed to Git ports and workflow outcomes are not changed. `commitChanges` has no credentials input and does not perform credential redaction.
+
 ### `cloneRepository(port, options)`
 
 Clones one full branch through the supplied `GitPort`. Options require `remoteUrl`, `credentials`, `remoteName`, `namespace` and `resetRepository`; an optional `diagnostics` observer receives structured entries. The remote default branch is discovered from HEAD, with `main`, `master` and first-advertised fallbacks.
@@ -245,10 +261,13 @@ From the `js-libs` workspace root:
 ```bash
 pnpm --filter @anthonypena/git-core build
 pnpm --filter @anthonypena/git-core test
+pnpm --filter @anthonypena/git-core test:node
 pnpm --filter @anthonypena/git-core typecheck
 pnpm --filter @anthonypena/git-core lint
 pnpm --filter @anthonypena/git-core pretty
 ```
+
+`test` runs Vitest and then `test:node`. The latter rebuilds the package and executes `scripts/smoke-node.mjs` in plain Node against the built ESM: root exports and declarations, runtime-import restrictions, direct and composed workflow behavior (sync, pull/push, commit and scheduler), diagnostic redaction, built clone marker collisions, **30 differential UTF-8/URI cases**, and **12,648 deterministic secret/text combinations**. All credentials are fixtures and all URLs use `example.invalid`; redaction assertions inspect affected diagnostic values and ignore static schema metadata and object keys.
 
 ## OpenSpec
 
@@ -258,7 +277,7 @@ From this package directory:
 
 ```bash
 pnpm run openspec -- --version
-pnpm run openspec -- validate lot-1-git-core --strict
+pnpm run openspec -- validate fix-git-diagnostic-redaction --strict
 ```
 
 ## License

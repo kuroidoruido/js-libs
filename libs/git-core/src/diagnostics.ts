@@ -1,3 +1,5 @@
+import { expandDiagnosticSecrets } from './diagnostic-secrets';
+
 export type DiagnosticLevel = 'info' | 'error';
 
 export interface DiagnosticEntry {
@@ -21,11 +23,65 @@ export interface DiagnosticOptions {
 }
 
 const SENSITIVE_KEY = /token|password|secret|authorization|credential/i;
+const REDACTED = '[redacted]';
+
+interface SecretMatch {
+  readonly index: number;
+  readonly secret: string;
+}
+
+function findNextSecret(
+  text: string,
+  secrets: readonly string[],
+  start: number,
+): SecretMatch | undefined {
+  let best: SecretMatch | undefined;
+  for (const secret of secrets) {
+    if (!secret) continue;
+    const index = text.indexOf(secret, start);
+    if (index < 0) continue;
+    if (
+      !best ||
+      index < best.index ||
+      (index === best.index && secret.length > best.secret.length)
+    )
+      best = { index, secret };
+  }
+  return best;
+}
+
+function redactPass(
+  text: string,
+  secrets: readonly string[],
+  replacement: string,
+): string {
+  let result = '';
+  let cursor = 0;
+  while (cursor < text.length) {
+    const match = findNextSecret(text, secrets, cursor);
+    if (!match) return result + text.slice(cursor);
+    result += text.slice(cursor, match.index) + replacement;
+    cursor = match.index + match.secret.length;
+  }
+  return result;
+}
+
+function containsSecret(text: string, secrets: readonly string[]): boolean {
+  for (const secret of secrets) {
+    if (secret && text.includes(secret)) return true;
+  }
+  return false;
+}
 
 function redact(text: string, secrets: readonly string[]): string {
+  if (!text || secrets.length === 0) return text;
+  const marked = redactPass(text, secrets, REDACTED);
+  if (!containsSecret(marked, secrets)) return marked;
+
   let result = text;
-  for (const secret of secrets) {
-    if (secret) result = result.split(secret).join('[redacted]');
+  // Every fallback pass removes a non-empty match, so this reaches a fixed point.
+  while (containsSecret(result, secrets)) {
+    result = redactPass(result, secrets, '');
   }
   return result;
 }
@@ -48,7 +104,7 @@ function sanitize(
 
   if (value instanceof Error) {
     const result: Record<string, unknown> = {
-      name: value.name,
+      name: redact(value.name, secrets),
       message: redact(value.message, secrets),
     };
     const code = (value as Error & { code?: unknown }).code;
@@ -57,7 +113,7 @@ function sanitize(
   }
 
   if (typeof value === 'object') {
-    if (seen.has(value)) return '[circular]';
+    if (seen.has(value)) return redact('[circular]', secrets);
     seen.add(value);
     if (Array.isArray(value))
       return value.map((item) => sanitize(item, secrets, seen));
@@ -84,13 +140,14 @@ export function emitDiagnostic(
   entry: DiagnosticEntryInput,
   secrets: readonly string[] = [],
 ): void {
+  const expandedSecrets = expandDiagnosticSecrets(secrets);
   options.diagnostics?.emit({
     ...entry,
     namespace: options.namespace,
-    message: redact(entry.message, secrets),
-    error: sanitize(entry.error, secrets, new WeakSet()),
+    message: redact(entry.message, expandedSecrets),
+    error: sanitize(entry.error, expandedSecrets, new WeakSet()),
     details: entry.details
-      ? (sanitize(entry.details, secrets, new WeakSet()) as Readonly<
+      ? (sanitize(entry.details, expandedSecrets, new WeakSet()) as Readonly<
           Record<string, unknown>
         >)
       : undefined,

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { commitAndSync, commitChanges } from './commit';
 import { GitPort, type CommitAndSyncOptions } from './contracts';
+import { expandDiagnosticSecrets } from './diagnostic-secrets';
 import type { DiagnosticEntry } from './diagnostics';
 import { GitError } from './errors';
 import { FakeGitPort } from './testing/fake-git-port';
@@ -281,6 +282,117 @@ describe('commit workflows', () => {
       }),
     );
     expect(JSON.stringify(diagnostics.emit.mock.calls)).not.toContain(token);
+  });
+
+  it('redacts both credential fields in commit-phase diagnostics without changing inputs', async () => {
+    const credentials = {
+      username: 'commit-user+ü@example',
+      password: 'päss🔐',
+    };
+    const forms = expandDiagnosticSecrets([
+      credentials.username,
+      credentials.password,
+    ]);
+    const message = forms.join('|');
+    const statusMatrix = vi
+      .fn()
+      .mockResolvedValue([['books/added.md', 0, 2, 0]]);
+    const success = makeCommit({ statusMatrix }, { credentials, message });
+
+    await expect(commitAndSync(success.git, success.options)).resolves.toEqual({
+      ok: true,
+      committed: true,
+      result: 'up-to-date',
+    });
+    expect(success.mocks.commit).toHaveBeenCalledWith(message, AUTHOR);
+    expect(success.mocks.fetch).toHaveBeenCalledWith('main', credentials, {
+      remoteName: 'origin',
+    });
+    expect(success.mocks.push).toHaveBeenCalledWith('main', credentials, {
+      remoteName: 'origin',
+    });
+
+    const failure = makeCommit(
+      {
+        statusMatrix: vi.fn().mockResolvedValue([['books/added.md', 0, 2, 0]]),
+        commit: vi
+          .fn()
+          .mockRejectedValue(new GitError('network', forms.join('|'))),
+      },
+      { credentials, message },
+    );
+    await expect(commitAndSync(failure.git, failure.options)).resolves.toEqual({
+      ok: false,
+      error: 'network',
+      commitCompleted: false,
+    });
+    expect(failure.mocks.push).not.toHaveBeenCalled();
+
+    for (const setup of [success, failure]) {
+      const serialized = JSON.stringify(setup.diagnostics.emit.mock.calls);
+      for (const form of forms) expect(serialized).not.toContain(form);
+    }
+  });
+
+  it('redacts both credential fields when commit-and-sync catches a thrown sync failure', async () => {
+    const credentials = {
+      username: 'catch-user+ü@example',
+      password: 'päss🔐',
+    };
+    const forms = expandDiagnosticSecrets([
+      credentials.username,
+      credentials.password,
+    ]);
+    const diagnostics = {
+      emit: vi.fn((entry: DiagnosticEntry) => {
+        if (entry.scope === 'git.push' && entry.level === 'error')
+          throw new GitError('network', forms.join('|'));
+      }),
+    };
+    const { git, options, mocks } = makeCommit(
+      {
+        statusMatrix: vi.fn().mockResolvedValue([['books/added.md', 0, 2, 0]]),
+        push: vi.fn().mockRejectedValue(new Error('fixture push failure')),
+      },
+      { credentials, diagnostics },
+    );
+
+    await expect(commitAndSync(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'network',
+      commitCompleted: true,
+    });
+    expect(mocks.commit).toHaveBeenCalledTimes(1);
+    const entries = diagnostics.emit.mock.calls.map(([entry]) => entry);
+    expect(
+      entries.find(
+        (entry) =>
+          entry.scope === 'git.commitAndSync' && entry.level === 'error',
+      ),
+    ).toBeDefined();
+    const serialized = JSON.stringify(entries);
+    for (const form of forms) expect(serialized).not.toContain(form);
+  });
+
+  it('leaves credential-less commitChanges diagnostics unchanged', async () => {
+    const message = 'commit p%C3%A4ss%F0%9F%94%90 literally';
+    const { git, options, diagnostics } = makeCommit(
+      {
+        statusMatrix: vi.fn().mockResolvedValue([['books/added.md', 0, 2, 0]]),
+      },
+      { message },
+    );
+
+    await expect(
+      commitChanges(git, {
+        rootPath: options.rootPath,
+        message,
+        author: options.author,
+        namespace: options.namespace,
+        diagnostics,
+      }),
+    ).resolves.toEqual({ ok: true, committed: true });
+    expect(diagnostics.emit.mock.calls[0][0].details.message).toBe(message);
   });
 
   it('maps a thrown sync failure after a successful commit', async () => {

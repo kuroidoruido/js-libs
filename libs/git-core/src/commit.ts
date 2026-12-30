@@ -78,9 +78,8 @@ export async function commitAndSync(
   git: GitPort,
   options: CommitAndSyncOptions,
 ): Promise<SyncNowOutcome> {
-  const committed = await commitChangesWithSecrets(git, options, [
-    options.credentials.password,
-  ]);
+  const secrets = [options.credentials.username, options.credentials.password];
+  const committed = await commitChangesWithSecrets(git, options, secrets);
   if (!committed.ok)
     return { ok: false, error: committed.error, commitCompleted: false };
 
@@ -99,7 +98,7 @@ export async function commitAndSync(
         error: err,
         details: { rootPath: options.rootPath },
       },
-      [options.credentials.password],
+      secrets,
     );
     return { ok: false, error: asPullError(err), commitCompleted: true };
   }
