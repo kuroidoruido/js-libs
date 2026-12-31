@@ -392,11 +392,28 @@ class IsomorphicGitPortImpl extends GitPort implements IsomorphicGitPort {
 
   override cherryPick(oid: string): Promise<void> {
     return this.op('git.cherryPick', async ({ fs }) => {
+      const repo = { fs, dir: this.dir, gitdir: this.gitdir };
+      const configuredName = (await git.getConfig({
+        ...repo,
+        path: 'user.name',
+      })) as string | undefined;
+      if (configuredName !== undefined) {
+        await git.cherryPick({ ...repo, oid });
+        return;
+      }
+
+      const { commit } = await git.readCommit({ ...repo, oid });
+      const configuredEmail = (await git.getConfig({
+        ...repo,
+        path: 'user.email',
+      })) as string | undefined;
       await git.cherryPick({
-        fs,
-        dir: this.dir,
-        gitdir: this.gitdir,
+        ...repo,
         oid,
+        committer: {
+          name: commit.committer.name,
+          email: configuredEmail ?? commit.committer.email,
+        },
       });
     });
   }

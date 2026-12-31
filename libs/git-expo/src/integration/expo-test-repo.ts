@@ -7,7 +7,7 @@ import type {
   DiagnosticEntry,
   DiagnosticObserver,
 } from '@anthonypena/git-core';
-import { appendFile, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HttpClient } from 'isomorphic-git';
@@ -75,17 +75,4 @@ export async function makeExpoRepo(
     resetRepository: () => port.resetSandbox(),
     cleanup: () => rm(documentDir, { recursive: true, force: true }),
   };
-}
-
-/**
- * Write the repo-local user identity isomorphic-git reads for committer names
- * (cherry-pick creates commits). Consumers own this configuration — the port
- * only executes primitives. `gitDir` is the composed port's real local bare
- * Git directory.
- */
-export function configureRepoUser(gitDir: string): Promise<void> {
-  return appendFile(
-    join(gitDir, 'config'),
-    '\n[user]\n\tname = Fixture User\n\temail = fixture@localhost\n',
-  );
 }

@@ -65,11 +65,13 @@ export abstract class GitPort {
     value: string,
     options?: { readonly symbolic?: boolean; readonly force?: boolean },
   ): Promise<void>;
+  /** Check out a branch or commit OID; commit OIDs detach HEAD for divergent replay. */
   abstract checkout(ref: string): Promise<void>;
   abstract currentBranch(): Promise<string | null>;
   abstract findMergeBase(oids: readonly [string, string]): Promise<string[]>;
   /** Newest-first order is required by `src/sync.ts`; pull-rebase reverses local-only commits for oldest-first replay. */
   abstract log(ref: string): Promise<Commit[]>;
+  /** Replay one commit onto current HEAD, including the detached HEAD used by pull-rebase. */
   abstract cherryPick(oid: string): Promise<void>;
   abstract statusMatrix(): Promise<StatusRow[]>;
   abstract addFile(filepath: string): Promise<void>;

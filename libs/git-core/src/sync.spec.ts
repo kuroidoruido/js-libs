@@ -47,6 +47,77 @@ function makeSync(overrides: Record<string, unknown> = {}) {
   return { git, options, mocks, diagnostics };
 }
 
+interface DivergentReplayState {
+  branchOid: string;
+  headOid: string;
+  attached: boolean;
+}
+
+interface DivergentReplayHooks {
+  readonly replay?: (
+    oid: string,
+    state: DivergentReplayState,
+  ) => void | Promise<void>;
+  readonly checkout?: (
+    ref: string,
+    state: DivergentReplayState,
+  ) => void | Promise<void>;
+  readonly writeRef?: (
+    value: string,
+    state: DivergentReplayState,
+  ) => void | Promise<void>;
+}
+
+function makeDivergentReplay(hooks: DivergentReplayHooks = {}) {
+  const state: DivergentReplayState = {
+    branchOid: 'L1',
+    headOid: 'L1',
+    attached: true,
+  };
+  const history = (oids: readonly string[]) =>
+    oids.map((oid) => ({ oid, committedAt: 0, message: oid }));
+  const setup = makeSync({
+    resolveRef: vi.fn().mockImplementation((ref: string) => {
+      if (ref === 'refs/heads/main') return Promise.resolve(state.branchOid);
+      if (ref === 'HEAD') return Promise.resolve(state.headOid);
+      return Promise.resolve('R');
+    }),
+    resolveRefOrNull: vi.fn().mockResolvedValue('R'),
+    findMergeBase: vi.fn().mockResolvedValue(['B']),
+    log: vi
+      .fn()
+      .mockImplementation((ref: string) =>
+        Promise.resolve(
+          ref === 'R' ? history(['R', 'B']) : history(['L1', 'L2', 'B']),
+        ),
+      ),
+    checkout: vi.fn().mockImplementation(async (ref: string) => {
+      await hooks.checkout?.(ref, state);
+      if (ref === 'main') {
+        state.headOid = state.branchOid;
+        state.attached = true;
+      } else {
+        state.headOid = ref;
+        state.attached = false;
+      }
+    }),
+    writeRef: vi.fn().mockImplementation(async (ref: string, value: string) => {
+      if (ref === 'refs/heads/main') {
+        await hooks.writeRef?.(value, state);
+        state.branchOid = value;
+      }
+    }),
+    cherryPick: vi.fn().mockImplementation(async (oid: string) => {
+      if (hooks.replay) {
+        await hooks.replay(oid, state);
+        return;
+      }
+      state.headOid = `RP-${oid}`;
+    }),
+  });
+  return { ...setup, state };
+}
+
 function upToDate(overrides: Record<string, unknown> = {}) {
   return makeSync({
     resolveRef: vi.fn().mockResolvedValue('X'),
@@ -400,66 +471,281 @@ describe('sync workflows', () => {
     expect(mocks.resolveRef).toHaveBeenCalledWith('FETCH_HEAD');
   });
 
-  it('replays local-only commits on the remote tip oldest first', async () => {
-    const { git, options, mocks } = makeSync({
-      resolveRef: vi.fn().mockResolvedValue('L'),
-      resolveRefOrNull: vi.fn().mockResolvedValue('R'),
-      findMergeBase: vi.fn().mockResolvedValue(['B']),
-      log: vi.fn().mockImplementation((ref: string) =>
-        Promise.resolve(
-          ref === 'R'
-            ? [
-                { oid: 'R', committedAt: 0, message: '' },
-                { oid: 'B', committedAt: 0, message: '' },
-              ]
-            : [
-                { oid: 'L1', committedAt: 0, message: '' },
-                { oid: 'L2', committedAt: 0, message: '' },
-                { oid: 'B', committedAt: 0, message: '' },
-              ],
-        ),
-      ),
+  it('replays on detached HEAD oldest first before finalizing the branch', async () => {
+    const branchTipsAtWrite: string[] = [];
+    const { git, options, mocks, state } = makeDivergentReplay({
+      writeRef: (_value, current) => {
+        branchTipsAtWrite.push(current.branchOid);
+      },
     });
+
     await expect(pullRebase(git, options)).resolves.toEqual({
       ok: true,
       result: 'rebased',
     });
-    expect(mocks.writeRef).toHaveBeenCalledWith('refs/heads/main', 'R', {
+    expect(mocks.cherryPick.mock.calls).toEqual([['L2'], ['L1']]);
+    expect(branchTipsAtWrite).toEqual(['L1']);
+    expect(mocks.checkout.mock.calls).toEqual([['R'], ['main']]);
+    expect(mocks.writeRef).toHaveBeenCalledTimes(1);
+    expect(mocks.writeRef).toHaveBeenCalledWith('refs/heads/main', 'RP-L1', {
       force: true,
     });
-    expect(mocks.writeRef.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.cherryPick.mock.invocationCallOrder[0],
-    );
-    expect(mocks.cherryPick.mock.calls).toEqual([['L2'], ['L1']]);
+    expect(state).toEqual({
+      branchOid: 'RP-L1',
+      headOid: 'RP-L1',
+      attached: true,
+    });
   });
 
-  it('reports a cherry-pick conflict as conflict', async () => {
-    const { git, options } = makeSync({
-      resolveRef: vi.fn().mockResolvedValue('L'),
-      resolveRefOrNull: vi.fn().mockResolvedValue('R'),
-      findMergeBase: vi.fn().mockResolvedValue(['B']),
-      log: vi
-        .fn()
-        .mockImplementation((ref: string) =>
-          Promise.resolve(
-            ref === 'R'
-              ? [{ oid: 'R', committedAt: 0, message: '' }]
-              : [{ oid: 'L1', committedAt: 0, message: '' }],
-          ),
-        ),
-      cherryPick: vi
-        .fn()
-        .mockRejectedValue(
-          new GitError(
-            'conflict',
-            'CONFLICT (content): automatic merge failed',
-          ),
-        ),
+  it('restores the pre-pull tip when the first replayed commit fails', async () => {
+    const { git, options, mocks, state } = makeDivergentReplay({
+      replay: () => {
+        throw new GitError(
+          'conflict',
+          'CONFLICT (content): automatic merge failed',
+        );
+      },
     });
+
     await expect(pullRebase(git, options)).resolves.toEqual({
       ok: false,
       error: 'conflict',
     });
+    expect(state).toEqual({
+      branchOid: 'L1',
+      headOid: 'L1',
+      attached: true,
+    });
+    expect(mocks.writeRef).not.toHaveBeenCalled();
+    expect(mocks.checkout.mock.calls).toEqual([['R'], ['main']]);
+  });
+
+  it('rolls back a partial replay when a later commit fails', async () => {
+    const { git, options, mocks, state } = makeDivergentReplay({
+      replay: (oid, current) => {
+        if (oid === 'L2') {
+          current.headOid = 'RP2';
+          return;
+        }
+        throw new GitError('conflict', 'later replay conflict');
+      },
+    });
+
+    await expect(pullRebase(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+    });
+    expect(mocks.cherryPick.mock.calls).toEqual([['L2'], ['L1']]);
+    expect(state).toEqual({
+      branchOid: 'L1',
+      headOid: 'L1',
+      attached: true,
+    });
+    expect(mocks.writeRef).not.toHaveBeenCalled();
+    expect(mocks.checkout.mock.calls).toEqual([['R'], ['main']]);
+  });
+
+  it('restores the local branch when the initial detached checkout fails', async () => {
+    const { git, options, mocks, state } = makeDivergentReplay({
+      checkout: (ref, current) => {
+        if (ref === 'R') {
+          current.headOid = 'R';
+          current.attached = false;
+          throw new GitError('network', 'initial checkout failed');
+        }
+      },
+    });
+
+    await expect(pullRebase(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'network',
+    });
+    expect(state).toEqual({
+      branchOid: 'L1',
+      headOid: 'L1',
+      attached: true,
+    });
+    expect(mocks.writeRef).not.toHaveBeenCalled();
+    expect(mocks.checkout.mock.calls).toEqual([['R'], ['main']]);
+  });
+
+  it('restores the local branch when a pick advances HEAD before throwing', async () => {
+    const { git, options, mocks, state } = makeDivergentReplay({
+      replay: (_oid, current) => {
+        current.headOid = 'BROKEN-HEAD';
+        throw new GitError('network', 'worktree write failed after HEAD moved');
+      },
+    });
+
+    await expect(pullRebase(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'network',
+    });
+    expect(state).toEqual({
+      branchOid: 'L1',
+      headOid: 'L1',
+      attached: true,
+    });
+    expect(mocks.writeRef).not.toHaveBeenCalled();
+    expect(mocks.checkout.mock.calls).toEqual([['R'], ['main']]);
+  });
+
+  it('restores localOid when the final ref write fails after moving the branch', async () => {
+    const { git, options, mocks, state } = makeDivergentReplay({
+      writeRef: (value, current) => {
+        if (value === 'RP-L1') {
+          current.branchOid = value;
+          throw new GitError('network', 'final ref write failed');
+        }
+      },
+    });
+
+    await expect(pullRebase(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'network',
+    });
+    expect(state).toEqual({
+      branchOid: 'L1',
+      headOid: 'L1',
+      attached: true,
+    });
+    expect(mocks.writeRef.mock.calls).toEqual([
+      ['refs/heads/main', 'RP-L1', { force: true }],
+      ['refs/heads/main', 'L1', { force: true }],
+    ]);
+    expect(mocks.checkout.mock.calls).toEqual([['R'], ['main']]);
+  });
+
+  it('restores localOid when the final branch checkout fails', async () => {
+    let mainCheckouts = 0;
+    const { git, options, mocks, state } = makeDivergentReplay({
+      checkout: (ref) => {
+        if (ref === 'main') {
+          mainCheckouts += 1;
+          if (mainCheckouts === 1)
+            throw new GitError('network', 'final checkout failed');
+        }
+      },
+    });
+
+    await expect(pullRebase(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'network',
+    });
+    expect(state).toEqual({
+      branchOid: 'L1',
+      headOid: 'L1',
+      attached: true,
+    });
+    expect(mocks.writeRef.mock.calls).toEqual([
+      ['refs/heads/main', 'RP-L1', { force: true }],
+      ['refs/heads/main', 'L1', { force: true }],
+    ]);
+    expect(mocks.checkout.mock.calls).toEqual([['R'], ['main'], ['main']]);
+  });
+
+  it('reports conflict without finalizing an independently advanced branch', async () => {
+    const { git, options, mocks, state, diagnostics } = makeDivergentReplay({
+      replay: (oid, current) => {
+        current.headOid = `RP-${oid}`;
+        if (oid === 'L1') current.branchOid = 'INDEPENDENT';
+      },
+    });
+
+    await expect(pullRebase(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+    });
+    expect(state).toEqual({
+      branchOid: 'INDEPENDENT',
+      headOid: 'RP-L1',
+      attached: false,
+    });
+    expect(mocks.writeRef).not.toHaveBeenCalled();
+    expect(mocks.checkout.mock.calls).toEqual([['R']]);
+    expect(diagnostics.emit).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'rebase recovery skipped' }),
+    );
+  });
+
+  it('does not overwrite an independent tip and redacts the skipped recovery diagnostic', async () => {
+    const credentials = {
+      username: 'skip-user+ü@example',
+      password: 'päss🔐',
+    };
+    const forms = expandDiagnosticSecrets([
+      credentials.username,
+      credentials.password,
+    ]);
+    const independentOid = `INDEPENDENT-${forms.join('|')}`;
+    const { git, options, mocks, state, diagnostics } = makeDivergentReplay({
+      replay: (oid, current) => {
+        if (oid === 'L2') {
+          current.headOid = 'RP2';
+          return;
+        }
+        current.branchOid = independentOid;
+        throw new GitError(
+          'auth',
+          `original replay failure ${forms.join('|')}`,
+        );
+      },
+    });
+
+    await expect(pullRebase(git, { ...options, credentials })).resolves.toEqual(
+      { ok: false, error: 'auth' },
+    );
+    expect(state.branchOid).toBe(independentOid);
+    expect(state.attached).toBe(false);
+    expect(mocks.writeRef).not.toHaveBeenCalled();
+    expect(mocks.checkout.mock.calls).toEqual([['R']]);
+    expect(diagnostics.emit).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'rebase recovery skipped' }),
+    );
+    const serialized = JSON.stringify(diagnostics.emit.mock.calls);
+    for (const form of forms) expect(serialized).not.toContain(form);
+  });
+
+  it('preserves the original conflict and redacts credentials when recovery fails', async () => {
+    const credentials = {
+      username: 'recovery-user+ü@example',
+      password: 'päss🔐',
+    };
+    const forms = expandDiagnosticSecrets([
+      credentials.username,
+      credentials.password,
+    ]);
+    const { git, options, mocks, state, diagnostics } = makeDivergentReplay({
+      replay: () => {
+        throw new GitError(
+          'conflict',
+          `original replay conflict ${forms.join('|')}`,
+        );
+      },
+      checkout: (ref) => {
+        if (ref === 'main')
+          throw new GitError(
+            'network',
+            `recovery checkout failed ${forms.join('|')}`,
+          );
+      },
+    });
+
+    await expect(pullRebase(git, { ...options, credentials })).resolves.toEqual(
+      { ok: false, error: 'conflict' },
+    );
+    expect(state).toEqual({
+      branchOid: 'L1',
+      headOid: 'R',
+      attached: false,
+    });
+    expect(mocks.writeRef).not.toHaveBeenCalled();
+    expect(mocks.checkout).toHaveBeenCalledTimes(2);
+    expect(diagnostics.emit).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'rebase recovery failed' }),
+    );
+    const serialized = JSON.stringify(diagnostics.emit.mock.calls);
+    for (const form of forms) expect(serialized).not.toContain(form);
   });
 
   it('redacts a fake sync token from pushed errors and serialized diagnostics', async () => {

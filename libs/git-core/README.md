@@ -1,6 +1,6 @@
 # @anthonypena/git-core
 
-**Experimental — version `0.1.2`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
+**Experimental — version `0.2.0`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
 
 ## Installation
 
@@ -69,6 +69,7 @@ import { commitAndSync, GitPort } from '@anthonypena/git-core';
 
 const port = Object.create(GitPort.prototype) as GitPort;
 Object.assign(port, {
+  currentBranch: async () => 'main',
   statusMatrix: async () => [['docs/added.md', 0, 2, 0]],
   addFile: async () => {},
   commit: async () => {},
@@ -168,7 +169,7 @@ This example runs in `src/write-scheduler.spec.ts`; `flush()` clears the recordi
 
 ### `expandDiagnosticSecrets(secrets)`
 
-Returns the non-empty credential representations used by diagnostic redaction: canonical values, URI components and URIs, double-URI-component and form-encoded values, lowercase-percent-component variants, and UTF-8 bytes decoded as latin1. Mixed-percent-case and `encodeURI`-derived case/double forms are not included. Values are deduplicated and sorted longest first so complete credentials are redacted before their substrings. The helper uses plain TypeScript and requires no Node or DOM globals.
+Returns the non-empty credential representations used by diagnostic redaction: canonical values and their lowercase-percent variants, URI components and URIs, lowercase URI forms, legacy component and legacy URI forms (`%20` as `+`) with their lowercase variants, double-URI-component values, the standard `application/x-www-form-urlencoded` serialization (the `URLSearchParams` form, where space becomes `+` and `~`, `!`, `'`, `(`, `)` are percent-encoded) with its lowercase, double and lowercase-double forms, and UTF-8 bytes decoded as latin1. Mixed-percent-case variants, partial single-digit case changes, inner-lowercase double forms (mixed-case double variants coincide with the covered lowercase-double form), double-`encodeURI`, hybrid standard/component serializations and arbitrary other encodings (Base64, HTML entities, unreserved-character percent encoding) are explicitly excluded and pinned by the permanent gate on the covered bases. Compositions outside those bases (cross-base double encodings, triple encodings, transformed latin1) remain excluded by clause without an exhaustive pin, since that composition space is unbounded. Values are deduplicated and sorted longest first so complete credentials are redacted before their substrings. The helper uses plain TypeScript and requires no Node or DOM globals.
 
 ```ts
 import { expandDiagnosticSecrets } from '@anthonypena/git-core';
@@ -178,9 +179,26 @@ console.log(forms.includes('a%40b%20%2B%25%C3%BC')); // true
 console.log(forms.includes('a%2540b%2520%252B%2525%25C3%25BC')); // true
 ```
 
+### `redactDiagnosticText(text, secrets)`
+
+Redacts one free-text string with the same collision-safe algorithm used for diagnostic entries: earliest/longest single pass, final all-form verification, and empty fallback when the `[redacted]` marker would retain or recombine a supplied form. Exported for callers that must sanitize raw values outside diagnostics, such as `CloneOutcome.detail`, before logging or persisting them.
+
+```ts
+import { redactDiagnosticText } from '@anthonypena/git-core';
+
+const safe = redactDiagnosticText(outcome.detail, [
+  credentials.username,
+  credentials.password,
+]);
+```
+
+Do not replace this with sequential `split`/`join` substitution: later secrets can match inside earlier markers and splice cleartext, so credentials such as `red`/`acted` can remain visible. Always prefer this helper.
+
 ### Diagnostic confidentiality
 
-`cloneRepository`, `pullRebase`, `push`, `syncRepository` and `commitAndSync` supply both `credentials.username` and `credentials.password` to `emitDiagnostic`, which expands them with the helper above before sanitizing messages, errors and nested details. Clone emits `repoUsername` as `[redacted]` when the final marked value contains none of the supplied forms. If the marker would retain or recombine a form, affected credential occurrences are removed with empty replacements instead, so an affected `repoUsername` is empty. `hasToken` remains a boolean. Credential values passed to Git ports and workflow outcomes are not changed. `commitChanges` has no credentials input and does not perform credential redaction.
+`cloneRepository`, `pullRebase`, `push`, `syncRepository` and `commitAndSync` supply both `credentials.username` and `credentials.password` to `emitDiagnostic`, which expands them with the helper above before sanitizing messages, errors, nested details and the free-text `scope` and `namespace` values. The fixed `level` enum and the diagnostic schema keys are metadata, not free text, and are intentionally excluded from matching. Bigint detail values are stringified through the same redaction so they cannot bypass it. Plain numbers and booleans keep their type and are an accepted residual limit: a numeric detail equal to a numeric credential (for example `12345` against the password `'12345'`) produces textually identical log output and is not redacted. Clone emits `repoUsername` as `[redacted]` when the final marked value contains none of the supplied forms. If the marker would retain or recombine a form, affected credential occurrences are removed with empty replacements instead, so an affected `repoUsername` is empty. `hasToken` remains a boolean. Credential values passed to Git ports and workflow outcomes are not changed.
+
+`commitChanges` and `WriteScheduler` never receive credentials, so they stay outside this redaction scope: no credential redaction is performed for them. Callers must not place secrets in commit messages or diagnostic namespaces. The same commit message is therefore redacted in `commitAndSync` diagnostics but not in credential-less API diagnostics.
 
 ### `cloneRepository(port, options)`
 
@@ -188,7 +206,9 @@ Clones one full branch through the supplied `GitPort`. Options require `remoteUr
 
 ### `pullRebase(port, options)`
 
-Fetches the caller's branch and remote, then returns `up-to-date`, `fast-forward` or `rebased`. Diverged local-only commits are replayed oldest first. Options require `branch`, `credentials`, `remoteName` and `namespace`, with an optional `diagnostics` observer.
+Fetches the caller's branch and remote, then returns `up-to-date`, `fast-forward` or `rebased`. Diverged local-only commits are replayed oldest first on a detached HEAD while the local branch ref remains at its pre-pull tip. After every pick succeeds, the workflow verifies that the branch has not advanced independently, writes the rebased tip, and checks out the branch. The supplied port must support `checkout(ref)` with a commit OID and `cherryPick(oid)` on a detached HEAD.
+
+If initial checkout, replay, partial replay, or finalization fails, the pre-pull local branch tip and checked-out worktree are restored when recovery is permitted. An independently advanced branch tip is never overwritten: detection before finalization reports `conflict`, and recovery preserves the original failure. Recovery skips and failures emit credential-redacted diagnostics without replacing the original failure outcome. Options require `branch`, `credentials`, `remoteName` and `namespace`, with an optional `diagnostics` observer.
 
 ### `push(port, options)`
 
@@ -200,11 +220,13 @@ Performs an initial pull-rebase followed by one push attempt and returns the pul
 
 ### `commitChanges(port, options)`
 
-Stages additions, deletions and already-staged changes only at `rootPath` (or anywhere when it is empty), then commits with the caller's `message` and `author`. It returns `committed: false` without staging or committing when no row under the root changed.
+Stages additions, deletions and already-staged changes only at `rootPath` (or anywhere when it is empty), then commits with the caller's `message` and `author`. It returns `committed: false` without staging or committing when no row under the root changed. Standalone `commitChanges` does not read `currentBranch` and keeps its existing behavior on a detached HEAD.
 
 ### `commitAndSync(port, options)`
 
-Runs one commit phase and then one `syncRepository` call, including after a no-op commit. Its options combine `CommitOptions` and branch options. A successful result includes `committed` and the sync `result`. The automatic sync retry never repeats the commit phase, and every post-commit failure keeps `commitCompleted: true`.
+Before staging, `commitAndSync` requires `currentBranch()` to equal `options.branch`. A detached HEAD or different branch returns `{ ok: false, error: 'conflict', commitCompleted: false }` without staging, committing, synchronizing, or modifying refs or the worktree. A branch-check failure returns its mapped error with `commitCompleted: false`. Recovery after an interrupted detached replay is explicit: inspect and preserve the detached work, then intentionally check out or recover it; no automatic reattachment is attempted.
+
+Its options combine `CommitOptions` and branch options. A successful result includes `committed` and the sync `result`. The automatic sync retry never repeats the commit phase, and every post-commit failure keeps `commitCompleted: true`.
 
 ### `WriteScheduler`
 
@@ -224,7 +246,7 @@ The optional `timing` port supplies `now()`, `setTimeout()` and `clearTimeout()`
 
 ### Clone outcomes
 
-`CloneOutcome` returns `{ ok: true, branch }` or `{ ok: false, error, detail? }`. Clone errors are `auth`, `not-found`, `network`, `invalid-url` and `internal`. An empty repository returns `not-found` with `error.clone.emptyRepo`; unexpected failures return `internal` with the available message.
+`CloneOutcome` returns `{ ok: true, branch }` or `{ ok: false, error, detail? }`. Clone errors are `auth`, `not-found`, `network`, `invalid-url` and `internal`. An empty repository returns `not-found` with `error.clone.emptyRepo`; unexpected failures return `internal` with the available message. `detail` is **raw and unsanitized** (usually the caught error message, which can contain a credential-bearing URL): unlike diagnostic entries, outcomes are not redacted, so callers must sanitize `detail` with `redactDiagnosticText` before logging or persisting it.
 
 ### Sync outcomes
 
@@ -267,7 +289,7 @@ pnpm --filter @anthonypena/git-core lint
 pnpm --filter @anthonypena/git-core pretty
 ```
 
-`test` runs Vitest and then `test:node`. The latter rebuilds the package and executes `scripts/smoke-node.mjs` in plain Node against the built ESM: root exports and declarations, runtime-import restrictions, direct and composed workflow behavior (sync, pull/push, commit and scheduler), diagnostic redaction, built clone marker collisions, **30 differential UTF-8/URI cases**, and **12,648 deterministic secret/text combinations**. All credentials are fixtures and all URLs use `example.invalid`; redaction assertions inspect affected diagnostic values and ignore static schema metadata and object keys.
+`test` runs Vitest and then `test:node`. The latter rebuilds the package and executes `scripts/smoke-node.mjs` in plain Node against the built ESM: root exports and declarations, runtime-import restrictions, direct and composed workflow behavior (sync, pull/push, commit and scheduler), diagnostic redaction, built clone marker collisions, the raw `CloneOutcome.detail` contract, non-string primitive handling, **30 differential UTF-8/URI cases** checked against independent `URLSearchParams`/`Buffer` oracles, **12,648 deterministic secret/text combinations**, targeted standard-form fixtures (`a~b`, `a!b'c(d)e`, `a ~b`), **178 encoded credential texts** produced by independent serializers (distinct oracle forms, including latin1 and lowercase double forms), and **116 pinned exclusion assertions** covering mixed and partial percent-case changes on every covered base, inner-lowercase double forms on both double bases, double `encodeURI`, hybrid serialization, unreserved-character encoding, Base64 and HTML entities, with empty candidates skipped and a non-vacuity guard per fixture. No-leak assertions use the union of the library expansion and the independent oracles, and coverage assertions sit outside the `try` that handles throwing encoders, so a dropped form fails the gate instead of disappearing from the reference set. All credentials are fixtures and all URLs use `example.invalid`; redaction assertions inspect `message`, `error`, `details` and the free-text `scope`/`namespace` values, including bigint primitives, and ignore the fixed `level` enum, static schema metadata, object keys, and plain numbers/booleans (documented residual limit).
 
 ## OpenSpec
 

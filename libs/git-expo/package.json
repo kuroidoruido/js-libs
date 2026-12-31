@@ -1,6 +1,6 @@
 {
   "name": "@anthonypena/git-expo",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Expo filesystem client and composed Git port for @anthonypena/git-core, with injectable Expo boundaries.",
   "repository": {
     "type": "git",

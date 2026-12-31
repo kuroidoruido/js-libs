@@ -49,6 +49,39 @@ function utf8Latin1(value: string): string {
   return result;
 }
 
+function lowercasePercents(value: string): string {
+  return value.replace(/%[0-9A-F]{2}/g, (match) => match.toLowerCase());
+}
+
+/** Serialize like URLSearchParams using the USVString replacement from utf8Latin1. */
+function formUrlEncoded(value: string): string {
+  const bytes = utf8Latin1(value);
+  let result = '';
+  for (let index = 0; index < bytes.length; index += 1) {
+    const code = bytes.charCodeAt(index);
+    if (code === 0x20) {
+      result += '+';
+      continue;
+    }
+    const alphaNumeric =
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a);
+    if (
+      alphaNumeric ||
+      code === 0x2a ||
+      code === 0x2d ||
+      code === 0x2e ||
+      code === 0x5f
+    ) {
+      result += String.fromCharCode(code);
+    } else {
+      result += `%${code.toString(16).toUpperCase().padStart(2, '0')}`;
+    }
+  }
+  return result;
+}
+
 /**
  * Expand secrets into representations found in errors, URLs and latin1
  * previews. Longest values come first so complete credentials are redacted
@@ -65,14 +98,40 @@ export function expandDiagnosticSecrets(
   for (const secret of secrets) {
     if (!secret) continue;
     add(secret);
+    // Lowercase percent triplets of the canonical value itself, for secrets
+    // that already contain a literal percent triplet.
+    add(lowercasePercents(secret));
     const component = attempt(() => encodeURIComponent(secret));
     add(component);
-    add(attempt(() => encodeURI(secret)));
+    const uri = attempt(() => encodeURI(secret));
+    add(uri);
+    if (uri !== undefined) {
+      add(lowercasePercents(uri));
+      // Legacy space handling applied to the URI form as well.
+      const uriLegacy = uri.replace(/%20/g, '+');
+      add(uriLegacy);
+      add(lowercasePercents(uriLegacy));
+    }
     if (component !== undefined) {
-      add(component.replace(/%20/g, '+'));
-      add(component.replace(/%[0-9A-F]{2}/g, (match) => match.toLowerCase()));
+      // Retain the legacy component forms for backward compatibility.
+      const legacy = component.replace(/%20/g, '+');
+      add(legacy);
+      add(lowercasePercents(component));
+      add(lowercasePercents(legacy));
       add(attempt(() => encodeURIComponent(component)));
     }
+    const form = formUrlEncoded(secret);
+    add(form);
+    add(lowercasePercents(form));
+    // Double standard form and its lowercase-percent variant, symmetric with
+    // the double URI-component form above. Lowercasing is a no-op only when
+    // no lettered triplet survives outside %25; a secret containing a space
+    // produces %2B in the double form, whose lowercase variant must be
+    // covered too. Inner-lowercase and mixed-case double variants remain
+    // explicit exclusions pinned by the permanent gate.
+    const doubleForm = formUrlEncoded(form);
+    add(doubleForm);
+    add(lowercasePercents(doubleForm));
     add(utf8Latin1(secret));
   }
 

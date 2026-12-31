@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
     findMergeBase: vi.fn(),
     log: vi.fn(),
     cherryPick: vi.fn(),
+    getConfig: vi.fn(),
+    readCommit: vi.fn(),
     statusMatrix: vi.fn(),
     add: vi.fn(),
     remove: vi.fn(),
@@ -45,6 +47,10 @@ import {
 const CREDS: Credentials = {
   username: 'fixture-user',
   password: 'FAKE_TOKEN_NOT_A_SECRET',
+};
+const ORIGINAL_COMMITTER = {
+  name: 'Original User',
+  email: 'original@example.com',
 };
 const DIR = '/tmp/fixture/work';
 const GITDIR = '/tmp/fixture/repo.git';
@@ -104,6 +110,18 @@ function repoArgs(fs: GitFsClient, dir = DIR, gitdir = GITDIR) {
   return { fs, dir, gitdir };
 }
 
+function mockOriginalCommit() {
+  mocks.git.readCommit.mockResolvedValue({
+    commit: {
+      committer: {
+        ...ORIGINAL_COMMITTER,
+        timestamp: 123,
+        timezoneOffset: 60,
+      },
+    },
+  });
+}
+
 function makeObserver(): {
   entries: DiagnosticEntry[];
   observer: DiagnosticObserver;
@@ -116,6 +134,11 @@ beforeEach(() => {
   vi.resetAllMocks();
   for (const method of Object.values(mocks.git))
     method.mockResolvedValue(undefined);
+  mocks.git.getConfig.mockImplementation(({ path }: { path: string }) =>
+    Promise.resolve(
+      path === 'user.name' ? 'Fixture User' : 'fixture@localhost',
+    ),
+  );
   mocks.git.listFiles.mockResolvedValue([]);
   mocks.git.listServerRefs.mockResolvedValue([]);
   mocks.git.listRefs.mockResolvedValue([]);
@@ -515,6 +538,102 @@ test('cherry-pick, status, staging, removal, and commit pass the Git primitives 
     ...repoArgs(fs),
     message: 'fixture message',
     author,
+  });
+});
+
+test('cherry-pick uses original committer name/email with fresh metadata when identity is absent', async () => {
+  const { port, fs } = make();
+  mocks.git.getConfig.mockResolvedValue(undefined);
+  mockOriginalCommit();
+
+  await port.cherryPick('abc');
+
+  expect(mocks.git.getConfig).toHaveBeenNthCalledWith(1, {
+    ...repoArgs(fs),
+    path: 'user.name',
+  });
+  expect(mocks.git.readCommit).toHaveBeenCalledWith({
+    ...repoArgs(fs),
+    oid: 'abc',
+  });
+  expect(mocks.git.getConfig).toHaveBeenNthCalledWith(2, {
+    ...repoArgs(fs),
+    path: 'user.email',
+  });
+  expect(mocks.git.cherryPick).toHaveBeenCalledWith({
+    ...repoArgs(fs),
+    oid: 'abc',
+    committer: ORIGINAL_COMMITTER,
+  });
+  const committer = mocks.git.cherryPick.mock.calls[0][0].committer;
+  expect(committer).not.toHaveProperty('timestamp');
+  expect(committer).not.toHaveProperty('timezoneOffset');
+});
+
+test('cherry-pick combines the original name with an explicitly configured email', async () => {
+  const { port, fs } = make();
+  mocks.git.getConfig.mockImplementation(({ path }: { path: string }) =>
+    Promise.resolve(
+      path === 'user.email' ? 'configured@example.com' : undefined,
+    ),
+  );
+  mockOriginalCommit();
+
+  await port.cherryPick('abc');
+
+  expect(mocks.git.cherryPick).toHaveBeenCalledWith({
+    ...repoArgs(fs),
+    oid: 'abc',
+    committer: {
+      name: ORIGINAL_COMMITTER.name,
+      email: 'configured@example.com',
+    },
+  });
+});
+
+test('cherry-pick preserves transport resolution when user.name is explicit', async () => {
+  const { port, fs } = make();
+
+  await port.cherryPick('abc');
+
+  expect(mocks.git.getConfig).toHaveBeenCalledTimes(1);
+  expect(mocks.git.getConfig).toHaveBeenCalledWith({
+    ...repoArgs(fs),
+    path: 'user.name',
+  });
+  expect(mocks.git.readCommit).not.toHaveBeenCalled();
+  expect(mocks.git.cherryPick).toHaveBeenCalledWith({
+    ...repoArgs(fs),
+    oid: 'abc',
+  });
+});
+
+test('cherry-pick treats an explicitly empty user.name as configured', async () => {
+  const { port, fs } = make();
+  mocks.git.getConfig.mockResolvedValue('');
+
+  await port.cherryPick('abc');
+
+  expect(mocks.git.readCommit).not.toHaveBeenCalled();
+  expect(mocks.git.cherryPick).toHaveBeenCalledWith({
+    ...repoArgs(fs),
+    oid: 'abc',
+  });
+});
+
+test('cherry-pick preserves an explicitly empty email in the fallback', async () => {
+  const { port, fs } = make();
+  mocks.git.getConfig.mockImplementation(({ path }: { path: string }) =>
+    Promise.resolve(path === 'user.email' ? '' : undefined),
+  );
+  mockOriginalCommit();
+
+  await port.cherryPick('abc');
+
+  expect(mocks.git.cherryPick).toHaveBeenCalledWith({
+    ...repoArgs(fs),
+    oid: 'abc',
+    committer: { name: ORIGINAL_COMMITTER.name, email: '' },
   });
 });
 

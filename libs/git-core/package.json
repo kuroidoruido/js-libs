@@ -1,6 +1,6 @@
 {
   "name": "@anthonypena/git-core",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Framework-independent Git workflows and local-first write scheduling.",
   "repository": {
     "type": "git",

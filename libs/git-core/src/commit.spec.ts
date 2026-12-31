@@ -31,6 +31,7 @@ function makeCommit(
   const git = new FakeGitPort();
   const diagnostics = { emit: vi.fn() };
   const mocks: Record<string, ReturnType<typeof vi.fn>> = {
+    currentBranch: vi.fn().mockResolvedValue('main'),
     statusMatrix: vi.fn().mockResolvedValue([]),
     addFile: vi.fn().mockResolvedValue(undefined),
     removeFile: vi.fn().mockResolvedValue(undefined),
@@ -59,6 +60,23 @@ function makeCommit(
     ...optionOverrides,
   };
   return { git, options, mocks, diagnostics };
+}
+
+function expectGuardToStopWorkflow(
+  mocks: Record<string, ReturnType<typeof vi.fn>>,
+) {
+  for (const method of [
+    'statusMatrix',
+    'addFile',
+    'removeFile',
+    'commit',
+    'fetch',
+    'push',
+    'checkout',
+    'writeRef',
+  ] as const) {
+    expect(mocks[method]).not.toHaveBeenCalled();
+  }
 }
 
 describe('commit workflows', () => {
@@ -138,6 +156,106 @@ describe('commit workflows', () => {
       committed: true,
     });
     expect(mocks.addFile).toHaveBeenCalledWith('outside-books/added.md');
+  });
+
+  it('rejects detached HEAD before any commit or sync', async () => {
+    const { git, options, mocks, diagnostics } = makeCommit({
+      currentBranch: vi.fn().mockResolvedValue(null),
+    });
+
+    await expect(commitAndSync(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+      commitCompleted: false,
+    });
+    expectGuardToStopWorkflow(mocks);
+    expect(diagnostics.emit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'commit-and-sync branch mismatch',
+        details: expect.objectContaining({
+          expectedBranch: 'main',
+          currentBranch: null,
+        }),
+      }),
+    );
+  });
+
+  it('rejects a different current branch before any commit or sync', async () => {
+    const { git, options, mocks } = makeCommit({
+      currentBranch: vi.fn().mockResolvedValue('other'),
+    });
+
+    await expect(commitAndSync(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'conflict',
+      commitCompleted: false,
+    });
+    expectGuardToStopWorkflow(mocks);
+  });
+
+  it('maps branch check failures without committing and redacts diagnostics', async () => {
+    const credentials = {
+      username: 'branch-user+ü@example',
+      password: 'päss🔐',
+    };
+    const forms = expandDiagnosticSecrets([
+      credentials.username,
+      credentials.password,
+    ]);
+    const { git, options, mocks, diagnostics } = makeCommit(
+      {
+        currentBranch: vi
+          .fn()
+          .mockRejectedValue(
+            new GitError('auth', `branch check failed ${forms.join('|')}`),
+          ),
+      },
+      { credentials },
+    );
+
+    await expect(commitAndSync(git, options)).resolves.toEqual({
+      ok: false,
+      error: 'auth',
+      commitCompleted: false,
+    });
+    expectGuardToStopWorkflow(mocks);
+    expect(diagnostics.emit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'commit-and-sync branch check failed',
+      }),
+    );
+    const serialized = JSON.stringify(diagnostics.emit.mock.calls);
+    for (const form of forms) expect(serialized).not.toContain(form);
+  });
+
+  it('continues commit and sync when currentBranch matches', async () => {
+    const { git, options, mocks } = makeCommit();
+
+    await expect(commitAndSync(git, options)).resolves.toEqual({
+      ok: true,
+      committed: false,
+      result: 'up-to-date',
+    });
+    expect(mocks.currentBranch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not read currentBranch for standalone commitChanges', async () => {
+    const { git, options, mocks } = makeCommit({
+      currentBranch: vi
+        .fn()
+        .mockRejectedValue(new Error('standalone must not check branch')),
+      statusMatrix: vi.fn().mockResolvedValue([['books/added.md', 0, 2, 0]]),
+    });
+
+    await expect(commitChanges(git, options)).resolves.toEqual({
+      ok: true,
+      committed: true,
+    });
+    expect(mocks.currentBranch).not.toHaveBeenCalled();
+    expect(mocks.addFile).toHaveBeenCalledWith('books/added.md');
+    expect(mocks.commit).toHaveBeenCalledWith(MESSAGE, AUTHOR);
   });
 
   it('returns success after a no-op commit phase and synchronization', async () => {
@@ -460,6 +578,7 @@ describe('commit workflows', () => {
   it('runs the README commit-and-sync fake-port example', async () => {
     const port = Object.create(GitPort.prototype) as GitPort;
     Object.assign(port, {
+      currentBranch: async () => 'main',
       statusMatrix: async () => [['docs/added.md', 0, 2, 0]],
       addFile: async () => {},
       commit: async () => {},

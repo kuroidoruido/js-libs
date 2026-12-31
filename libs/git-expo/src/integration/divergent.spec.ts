@@ -13,7 +13,6 @@ import {
 import {
   AUTHOR,
   CREDS,
-  configureRepoUser,
   makeExpoRepo,
   type ExpoTestRepo,
 } from './expo-test-repo';
@@ -53,12 +52,10 @@ async function clone(id: string): Promise<ExpoTestRepo> {
     resetRepository: r.resetRepository,
   });
   expect(cloned).toEqual({ ok: true, branch: 'main' });
-  // The consumer-owned repo identity cherry-pick reads for the committer.
-  await configureRepoUser(r.gitDir);
   return r;
 }
 
-test('divergent histories rebase cleanly through the composed port and the rebased head pushes', async () => {
+test('divergent histories rebase cleanly without repository user configuration through the composed port and the rebased head pushes', async () => {
   repo = await clone('divergent');
   const { port } = repo;
 
@@ -103,7 +100,7 @@ test('divergent histories rebase cleanly through the composed port and the rebas
   await expect(fixture.remoteOid('refs/heads/main')).resolves.toBe(headOid);
 });
 
-test('a conflicting edit surfaces a conflict, keeps the pre-pull commit readable, and aborts cleanly', async () => {
+test('a conflicting edit surfaces a conflict and automatically restores the pre-pull branch and worktree through the composed port', async () => {
   repo = await clone('conflict');
   const { port } = repo;
 
@@ -128,30 +125,23 @@ test('a conflicting edit surfaces a conflict, keeps the pre-pull commit readable
   });
   expect(pulled).toEqual({ ok: false, error: 'conflict' });
 
-  // Branch/ref state: pullRebase moved the branch to the remote tip before replaying.
-  await expect(port.resolveRef('refs/heads/main')).resolves.toBe(remoteOid);
+  // Recovery is automatic through the unchanged composed delegation.
+  await expect(port.resolveRef('refs/heads/main')).resolves.toBe(localOid);
   await expect(port.currentBranch()).resolves.toBe('main');
+  expect(await port.statusMatrix()).toEqual([['README.md', 1, 1, 1]]);
+  await expect(port.readWorkFile('README.md')).resolves.toBe('local content\n');
 
-  // The pre-pull local commit remains resolvable and readable.
-  const localLog = await port.log(localOid);
-  expect(localLog[0]).toMatchObject({ oid: localOid, message: 'Local edit' });
-  expect((await port.log('refs/heads/main')).map((c) => c.message)).toEqual([
+  // Local history is intact, while the fetched remote commit remains readable.
+  const branchLog = await port.log('refs/heads/main');
+  expect(branchLog[0]).toMatchObject({ oid: localOid, message: 'Local edit' });
+  expect(branchLog.map((c) => c.message)).toEqual([
+    'Local edit',
+    'Initial fixture commit',
+  ]);
+  expect((await port.log(remoteOid)).map((c) => c.message)).toEqual([
     'Remote edit',
     'Initial fixture commit',
   ]);
-
-  // Clean abort: a forced checkout of the branch restores a consistent state.
-  await port.checkout('main');
-  await expect(port.resolveRef('refs/heads/main')).resolves.toBe(remoteOid);
-  await expect(port.readWorkFile('README.md')).resolves.toBe(
-    'remote content\n',
-  );
-
-  // Retry path: the captured pre-pull OID restores the local state on demand.
-  await port.writeRef('refs/heads/main', localOid, { force: true });
-  await port.checkout('main');
-  await expect(port.resolveRef('refs/heads/main')).resolves.toBe(localOid);
-  await expect(port.readWorkFile('README.md')).resolves.toBe('local content\n');
 });
 
 test('syncRepository retries exactly once when the remote advances mid-push', async () => {

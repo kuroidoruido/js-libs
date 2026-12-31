@@ -1,6 +1,6 @@
 # @anthonypena/git-expo
 
-**Experimental — version `0.1.1`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
+**Experimental — version `0.2.0`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
 
 Expo filesystem client and composed Git port for `@anthonypena/git-core`, built on `@anthonypena/git-isomorphic`. Every Expo boundary — the document directory, the repository identity, the LegacyFS API, the HTTP client and the diagnostic observer — is injected by the caller; nothing is hardcoded to an application, and no singleton is exported.
 
@@ -246,14 +246,14 @@ The stdin regression suite uses Vitest `describe.each` to run all five cases 10 
 
 ### Real interoperability tests
 
-The integration layer starts a disposable Smart HTTP remote per test (a temporary bare repository seeded with one commit, served by `git http-backend` behind a local CGI gateway on an ephemeral `127.0.0.1` port) and composes the **public** `createExpoGitPort` factory over a Node-backed LegacyFS fake rooted at a temporary document directory, using the factory's default traced web HTTP client. It exercises real clone/push round trips, a fetch fast-forward, divergent-history rebases, a conflicting edit and the remote-advance retry through the composed port and `@anthonypena/git-core`.
+The integration layer starts a disposable Smart HTTP remote per test (a temporary bare repository seeded with one commit, served by `git http-backend` behind a local CGI gateway on an ephemeral `127.0.0.1` port) and composes the **public** `createExpoGitPort` factory over a Node-backed LegacyFS fake rooted at a temporary document directory, using the factory's default traced web HTTP client. It exercises real clone/push round trips, a fetch fast-forward, divergent-history rebases without repository user configuration, a conflicting edit with automatic pre-pull branch/worktree restoration, and the remote-advance retry through the composed port and `@anthonypena/git-core`.
 
 Limits and prerequisites:
 
 - Requires the system Git (`git http-backend`) on the host; the suite fails fast with a clear message when it is missing.
 - Loopback only: no external network and no developer credential is used; credentials in the tests are dummy values the fixture never challenges.
 - Every test cleans up its server, sockets and temporary repositories, including on startup failure.
-- The consumer owns the repo-local user identity (`user.name`/`user.email`) that isomorphic-git reads for committer names when cherry-picking; the tests configure it explicitly, like a consumer workflow would.
+- Divergent fixtures do not configure repo-local `user.name` or `user.email`; cherry-pick identity fallback, explicit-configuration priority and fresh replay metadata are inherited from `@anthonypena/git-isomorphic`, with no additional Expo identity behavior.
 - Real on-device Expo behavior (permission scopes, encoded-URI handling) remains an explicit gate in the consuming app's integration change.
 
 ## OpenSpec

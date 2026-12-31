@@ -3,6 +3,7 @@ import { emitDiagnostic } from './diagnostics';
 import {
   asPullError,
   asPushError,
+  GitError,
   type PullRebaseOutcome,
   type PushOutcome,
   type SyncOutcome,
@@ -67,19 +68,73 @@ export async function pullRebase(
       .filter((commit) => !remoteSet.has(commit.oid))
       .map((commit) => commit.oid)
       .reverse();
-    await git.writeRef(branchRef, remoteOid, { force: true });
-    await git.checkout(branch);
-    emitDiagnostic(
-      options,
-      {
-        level: 'info',
-        scope: 'git.pullRebase',
-        message: 'replaying commits',
-        details: { count: toReplay.length, oids: toReplay },
-      },
-      secrets,
-    );
-    for (const oid of toReplay) await git.cherryPick(oid);
+    let rebasedOid: string | undefined;
+    let finalizationStarted = false;
+    try {
+      await git.checkout(remoteOid);
+      emitDiagnostic(
+        options,
+        {
+          level: 'info',
+          scope: 'git.pullRebase',
+          message: 'replaying commits',
+          details: { count: toReplay.length, oids: toReplay },
+        },
+        secrets,
+      );
+      for (const oid of toReplay) await git.cherryPick(oid);
+      rebasedOid = await git.resolveRef('HEAD');
+      const currentBranchOid = await git.resolveRef(branchRef);
+      if (currentBranchOid !== localOid) {
+        throw new GitError(
+          'conflict',
+          'Local branch advanced independently during rebase',
+        );
+      }
+      finalizationStarted = true;
+      await git.writeRef(branchRef, rebasedOid, { force: true });
+      await git.checkout(branch);
+    } catch (err) {
+      try {
+        const currentOid = await git.resolveRef(branchRef);
+        if (currentOid === localOid) {
+          await git.checkout(branch);
+        } else if (finalizationStarted && currentOid === rebasedOid) {
+          await git.writeRef(branchRef, localOid, { force: true });
+          await git.checkout(branch);
+        } else {
+          emitDiagnostic(
+            options,
+            {
+              level: 'error',
+              scope: 'git.pullRebase',
+              message: 'rebase recovery skipped',
+              details: {
+                branch,
+                localOid,
+                rebasedOid,
+                currentOid,
+                finalizationStarted,
+              },
+            },
+            secrets,
+          );
+        }
+      } catch (recoveryError) {
+        emitDiagnostic(
+          options,
+          {
+            level: 'error',
+            scope: 'git.pullRebase',
+            message: 'rebase recovery failed',
+            error: recoveryError,
+            details: { branch, localOid, rebasedOid, finalizationStarted },
+          },
+          secrets,
+        );
+      }
+      throw err;
+    }
     emitDiagnostic(
       options,
       { level: 'info', scope: 'git.pullRebase', message: 'rebased' },

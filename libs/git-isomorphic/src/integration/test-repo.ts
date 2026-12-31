@@ -1,6 +1,6 @@
 import type { Credentials, DiagnosticEntry } from '@anthonypena/git-core';
 import fs from 'node:fs';
-import { appendFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'isomorphic-git/http/node';
@@ -60,19 +60,6 @@ export async function makeTestRepo(
 
 export function makeWorkRoot(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'git-isomorphic-work-'));
-}
-
-/**
- * Write the repo-local user identity isomorphic-git reads for committer names
- * (cherry-pick creates commits). Consumers own this configuration — the port
- * only executes primitives. The leading newline separates the section from a
- * config file that does not end with one.
- */
-export function configureRepoUser(gitdir: string): Promise<void> {
-  return appendFile(
-    join(gitdir, 'config'),
-    '\n[user]\n\tname = Fixture User\n\temail = fixture@localhost\n',
-  );
 }
 
 export function removeWorkRoot(root: string): Promise<void> {

@@ -8,6 +8,12 @@ export type CloneError =
 export type CloneFailure = {
   readonly ok: false;
   readonly error: CloneError;
+  /**
+   * Raw, unsanitized detail (usually the caught error message). Unlike
+   * diagnostic entries, workflow outcomes are not redacted: callers must
+   * sanitize this value with `redactDiagnosticText` before logging or
+   * persisting it, since it can contain credential-bearing URLs.
+   */
   readonly detail?: string;
 };
 

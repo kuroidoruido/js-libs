@@ -15,7 +15,6 @@ import {
 import {
   AUTHOR,
   CREDS,
-  configureRepoUser,
   makeTestRepo,
   makeWorkRoot,
   removeWorkRoot,
@@ -58,12 +57,10 @@ async function clone(workRootId: string) {
     resetRepository: repo.resetRepository,
   });
   expect(cloned).toEqual({ ok: true, branch: 'main' });
-  // The consumer-owned repo identity cherry-pick reads for the committer.
-  await configureRepoUser(repo.gitdir);
   return repo;
 }
 
-test('divergent histories rebase cleanly and the rebased head pushes', async () => {
+test('divergent histories rebase cleanly without repository user configuration and the rebased head pushes', async () => {
   const { port, workdir } = await clone('divergent');
 
   // Local-only commit on one file.
@@ -118,7 +115,7 @@ test('divergent histories rebase cleanly and the rebased head pushes', async () 
   expect(remoteLog).toContain('Remote work');
 });
 
-test('a conflicting edit surfaces a conflict, keeps the pre-pull commit readable, and aborts cleanly', async () => {
+test('a conflicting edit surfaces a conflict and automatically restores the pre-pull branch and worktree', async () => {
   const { port, workdir } = await clone('conflict');
 
   // Local edit of the tracked file; capture the pre-pull commit OID.
@@ -142,47 +139,25 @@ test('a conflicting edit surfaces a conflict, keeps the pre-pull commit readable
   });
   expect(pulled).toEqual({ ok: false, error: 'conflict' });
 
-  // Branch/ref state: pullRebase moved the branch to the remote tip before
-  // replaying, and the failed replay left it there.
-  await expect(port.resolveRef('refs/heads/main')).resolves.toBe(remoteOid);
-  await expect(port.currentBranch()).resolves.toBe('main');
-
-  // Index/worktree state observed for this isomorphic-git version: the failed
-  // replay left both clean at the branch tip (no conflict markers written).
-  expect(await port.statusMatrix()).toEqual([['README.md', 1, 1, 1]]);
-  await expect(readFile(join(workdir, 'README.md'), 'utf8')).resolves.toBe(
-    'remote content\n',
-  );
-
-  // The pre-pull local commit remains resolvable and readable, while the
-  // branch history is the remote one.
-  const localLog = await port.log(localOid);
-  expect(localLog[0]).toMatchObject({ oid: localOid, message: 'Local edit' });
-  expect(localLog.map((c) => c.message)).toContain('Initial fixture commit');
-  expect((await port.log('refs/heads/main')).map((c) => c.message)).toEqual([
-    'Remote edit',
-    'Initial fixture commit',
-  ]);
-
-  // Clean abort: a forced checkout of the branch restores a consistent state.
-  await port.checkout('main');
-  expect(await port.statusMatrix()).toEqual([['README.md', 1, 1, 1]]);
-  await expect(readFile(join(workdir, 'README.md'), 'utf8')).resolves.toBe(
-    'remote content\n',
-  );
-  await expect(port.resolveRef('refs/heads/main')).resolves.toBe(remoteOid);
-
-  // Retry path: the captured pre-pull OID restores the local state on demand.
-  await port.writeRef('refs/heads/main', localOid, { force: true });
-  await port.checkout('main');
+  // Recovery is automatic: the branch and worktree return to the local tip.
   await expect(port.resolveRef('refs/heads/main')).resolves.toBe(localOid);
-  expect((await port.log('refs/heads/main'))[0]).toMatchObject({
-    oid: localOid,
-    message: 'Local edit',
-  });
+  await expect(port.currentBranch()).resolves.toBe('main');
+  expect(await port.statusMatrix()).toEqual([['README.md', 1, 1, 1]]);
   await expect(readFile(join(workdir, 'README.md'), 'utf8')).resolves.toBe(
     'local content\n',
   );
+
+  // Local history is intact, while the fetched remote commit remains readable.
+  const branchLog = await port.log('refs/heads/main');
+  expect(branchLog[0]).toMatchObject({ oid: localOid, message: 'Local edit' });
+  expect(branchLog.map((c) => c.message)).toEqual([
+    'Local edit',
+    'Initial fixture commit',
+  ]);
+  expect((await port.log(remoteOid)).map((c) => c.message)).toEqual([
+    'Remote edit',
+    'Initial fixture commit',
+  ]);
 });
 
 test('syncRepository retries exactly once when the remote advances mid-push', async () => {

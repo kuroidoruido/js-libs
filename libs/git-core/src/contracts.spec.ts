@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GitPort } from './contracts';
 import { expandDiagnosticSecrets } from './diagnostic-secrets';
-import { emitDiagnostic } from './diagnostics';
+import { emitDiagnostic, redactDiagnosticText } from './diagnostics';
 import { asPullError, asPushError, GitError } from './errors';
 import { FakeGitPort } from './testing/fake-git-port';
 
@@ -131,6 +131,55 @@ describe('Git contracts', () => {
     );
   });
 
+  it('redacts free-text scope and namespace without changing fixed schema metadata', () => {
+    const observer = { emit: vi.fn() };
+    emitDiagnostic(
+      { namespace: 'clone', diagnostics: observer },
+      {
+        level: 'info',
+        scope: 'git.clone',
+        message: 'ok',
+        details: { value: 'ok', hasToken: true },
+      },
+      ['clone'],
+    );
+
+    const entry = observer.emit.mock.calls[0][0];
+    expect(entry.level).toBe('info');
+    expect(entry.scope).toBe('git.[redacted]');
+    expect(entry.namespace).toBe('[redacted]');
+    expect(entry.message).toBe('ok');
+    expect(entry.details).toEqual({ value: 'ok', hasToken: true });
+    expect(
+      JSON.stringify({
+        scope: entry.scope,
+        namespace: entry.namespace,
+        message: entry.message,
+        details: entry.details,
+      }),
+    ).not.toContain('clone');
+  });
+
+  it('uses empty fallback for free-text metadata collisions', () => {
+    const observer = { emit: vi.fn() };
+    emitDiagnostic(
+      { namespace: 'acted', diagnostics: observer },
+      {
+        level: 'info',
+        scope: 'git.clone',
+        message: 'ok',
+        details: { value: 'ok' },
+      },
+      ['clone', 'acted'],
+    );
+
+    const entry = observer.emit.mock.calls[0][0];
+    expect(entry.level).toBe('info');
+    expect(entry.scope).toBe('git.');
+    expect(entry.namespace).toBe('');
+    expect(entry.details).toEqual({ value: 'ok' });
+  });
+
   it('redacts malformed Unicode without throwing or over-redaction', () => {
     const secret = 'A\ud800B';
     const observer = { emit: vi.fn() };
@@ -151,6 +200,67 @@ describe('Git contracts', () => {
     const entry = observer.emit.mock.calls[0][0];
     expect(entry.message).toBe('[redacted] safe');
     expect(entry.details).toEqual({ value: '[redacted]', safe: 'safe' });
+  });
+
+  it('redacts bigint details after string conversion', () => {
+    const secrets = ['12345', 'päss/word'];
+    const forms = expandDiagnosticSecrets(secrets);
+    const observer = { emit: vi.fn() };
+
+    emitDiagnostic(
+      { namespace: 'notes', diagnostics: observer },
+      {
+        level: 'error',
+        scope: 'git.clone',
+        message: 'count',
+        details: { count: 12345n, ratio: 12345, label: 'päss/word' },
+      },
+      secrets,
+    );
+
+    const entry = observer.emit.mock.calls[0][0];
+    // Bigint is stringified, so it must go through the same redaction as any
+    // other string. Plain numbers keep their type and are not credential
+    // vectors: credentials are caller-supplied strings.
+    expect(entry.details.count).toBe('[redacted]');
+    expect(entry.details.ratio).toBe(12345);
+    expect(entry.details.label).toBe('[redacted]');
+    for (const form of forms) {
+      expect(String(entry.details.count)).not.toContain(form);
+      expect(String(entry.details.label)).not.toContain(form);
+    }
+  });
+
+  it('redacts raw caller text with the collision-safe exported helper', () => {
+    const secrets = ['red', 'acted', 'päss/word'];
+    const forms = expandDiagnosticSecrets(secrets);
+
+    // Sequential split/join replacement is unsafe here: it leaves both
+    // credentials visible. The exported helper must not.
+    const url = 'https://red:acted@example.invalid/repo.git';
+    const sanitized = redactDiagnosticText(url, secrets);
+    expect(sanitized).toBe('https://:@example.invalid/repo.git');
+
+    const encoded = redactDiagnosticText(
+      'fatal https://user:p%c3%a4ss/word@example.invalid/repo.git',
+      secrets,
+    );
+    for (const form of forms) {
+      expect(sanitized).not.toContain(form);
+      expect(encoded).not.toContain(form);
+    }
+  });
+
+  it('keeps caller text unchanged without secrets and survives malformed Unicode', () => {
+    expect(redactDiagnosticText('plain text', [])).toBe('plain text');
+    expect(redactDiagnosticText('plain text', [''])).toBe('plain text');
+
+    const secret = 'A\ud800B';
+    const sanitized = redactDiagnosticText(`token=${secret}`, [secret]);
+    expect(sanitized).not.toContain(secret);
+    expect(() =>
+      redactDiagnosticText('token=%EF%BF%BDB', [secret]),
+    ).not.toThrow();
   });
 
   it('uses empty fallback when markers would expose red and acted', () => {

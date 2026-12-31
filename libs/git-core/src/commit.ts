@@ -79,6 +79,36 @@ export async function commitAndSync(
   options: CommitAndSyncOptions,
 ): Promise<SyncNowOutcome> {
   const secrets = [options.credentials.username, options.credentials.password];
+  try {
+    const currentBranch = await git.currentBranch();
+    if (currentBranch !== options.branch) {
+      emitDiagnostic(
+        options,
+        {
+          level: 'error',
+          scope: 'git.commitAndSync',
+          message: 'commit-and-sync branch mismatch',
+          details: { expectedBranch: options.branch, currentBranch },
+        },
+        secrets,
+      );
+      return { ok: false, error: 'conflict', commitCompleted: false };
+    }
+  } catch (err) {
+    emitDiagnostic(
+      options,
+      {
+        level: 'error',
+        scope: 'git.commitAndSync',
+        message: 'commit-and-sync branch check failed',
+        error: err,
+        details: { branch: options.branch },
+      },
+      secrets,
+    );
+    return { ok: false, error: asPullError(err), commitCompleted: false };
+  }
+
   const committed = await commitChangesWithSecrets(git, options, secrets);
   if (!committed.ok)
     return { ok: false, error: committed.error, commitCompleted: false };

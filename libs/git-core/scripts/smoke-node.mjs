@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
+import { URLSearchParams } from 'node:url';
 
 const built = await import('@anthonypena/git-core');
 const {
@@ -20,6 +21,7 @@ const {
   expandDiagnosticSecrets,
   pullRebase,
   push,
+  redactDiagnosticText,
   syncRepository,
 } = built;
 
@@ -37,6 +39,7 @@ async function verifyBuiltSurface() {
     expandDiagnosticSecrets,
     pullRebase,
     push,
+    redactDiagnosticText,
     syncRepository,
   })) {
     assert.equal(typeof value, 'function', `missing function export: ${name}`);
@@ -52,6 +55,7 @@ async function verifyBuiltSurface() {
     'WriteScheduler',
     'DiagnosticEntry',
     'expandDiagnosticSecrets',
+    'redactDiagnosticText',
     'cloneRepository',
     'syncRepository',
   ]) {
@@ -85,6 +89,7 @@ function makePort(pushImpl) {
   const port = Object.create(GitPort.prototype);
   const counts = { fetches: 0, pushes: 0 };
   Object.assign(port, {
+    currentBranch: async () => 'main',
     fetch: async () => {
       counts.fetches += 1;
     },
@@ -153,15 +158,11 @@ async function verifySyncWorkflows() {
     });
     assert.deepEqual(outcome, { ok: false, error: 'network' });
     assert.ok(entries.length > 0);
-    assertEntryForms(
-      entries,
-      expandDiagnosticSecrets(['fixture', token]),
-      'sync redaction',
-    );
+    assertEntryForms(entries, allForms(['fixture', token]), 'sync redaction');
   }
 }
 
-async function runClone(credentials) {
+async function runClone(credentials, namespace = 'built-smoke') {
   const entries = [];
   let received;
   const remoteUrl = `https://${encodeURIComponent(credentials.username)}:${encodeURIComponent(credentials.password)}@example.invalid/repo.git`;
@@ -174,7 +175,7 @@ async function runClone(credentials) {
     remoteUrl,
     credentials,
     remoteName: 'origin',
-    namespace: 'built-smoke',
+    namespace,
     resetRepository: async () => {},
     diagnostics: { emit: (entry) => entries.push(entry) },
   });
@@ -187,7 +188,7 @@ async function verifyBuiltCloneRedaction() {
     password: 'päss🔐-long-secret',
   };
   const normal = await runClone(normalCredentials);
-  const normalForms = expandDiagnosticSecrets([
+  const normalForms = allForms([
     normalCredentials.username,
     normalCredentials.password,
   ]);
@@ -207,7 +208,7 @@ async function verifyBuiltCloneRedaction() {
 
   const collisionCredentials = { username: 'red', password: 'acted' };
   const collision = await runClone(collisionCredentials);
-  const collisionForms = expandDiagnosticSecrets([
+  const collisionForms = allForms([
     collisionCredentials.username,
     collisionCredentials.password,
   ]);
@@ -230,14 +231,12 @@ async function verifyBuiltCloneRedaction() {
   assertEntryForms(collision.entries, collisionForms, 'collision clone');
 
   const metadataCredentials = { username: 'clone', password: 'acted' };
-  const metadata = await runClone(metadataCredentials);
-  assert.equal(metadata.entries[0].scope, 'git.clone');
+  const metadata = await runClone(metadataCredentials, 'acted');
+  assert.equal(metadata.entries[0].scope, 'git.');
+  assert.equal(metadata.entries[0].namespace, '');
   assertEntryForms(
     metadata.entries,
-    expandDiagnosticSecrets([
-      metadataCredentials.username,
-      metadataCredentials.password,
-    ]),
+    allForms([metadataCredentials.username, metadataCredentials.password]),
     'static metadata collision',
   );
 }
@@ -261,23 +260,26 @@ function emitValue(text, secrets) {
   return entries[0];
 }
 
-// Only affected diagnostic values are inspected, not static schema key names.
 function assertValueForms(entry, forms, context) {
-  for (const form of forms) {
-    assert.ok(
-      !entry.message.includes(form),
-      `${context}: message leaked ${JSON.stringify(form)}`,
-    );
-    assert.ok(
-      !entry.details.value.includes(form),
-      `${context}: detail leaked ${JSON.stringify(form)}`,
-    );
-  }
+  assertEntryForms([entry], forms, context);
+}
+
+function lowerPercents(value) {
+  return value.replace(/%[0-9A-F]{2}/g, (match) => match.toLowerCase());
 }
 
 function collectDiagnosticValues(value, values = [], seen = new WeakSet()) {
   if (typeof value === 'string') {
     values.push(value);
+    return values;
+  }
+  // Bigint is stringified by the sanitizer, so it is a real string vector
+  // and must be inspected. Plain numbers and booleans keep their type and
+  // are deliberately NOT inspected: the contract documents them as an
+  // accepted residual limit, and asserting on them would fail the gate with
+  // no possible library-side fix.
+  if (typeof value === 'bigint') {
+    values.push(String(value));
     return values;
   }
   if (!value || typeof value !== 'object' || seen.has(value)) return values;
@@ -290,12 +292,15 @@ function collectDiagnosticValues(value, values = [], seen = new WeakSet()) {
 
 function assertEntryForms(entries, forms, context) {
   for (const entry of entries) {
-    // Entry metadata and object keys are static schema, not diagnostic values.
-    const values = collectDiagnosticValues({
-      message: entry.message,
-      error: entry.error,
-      details: entry.details,
-    });
+    // Fixed level and object keys are schema metadata excluded by contract.
+    // Scope and namespace are free-text values and must be inspected.
+    const values = [
+      ...collectDiagnosticValues(entry.scope),
+      ...collectDiagnosticValues(entry.namespace),
+      ...collectDiagnosticValues(entry.message),
+      ...collectDiagnosticValues(entry.error),
+      ...collectDiagnosticValues(entry.details),
+    ];
     for (const form of forms) {
       for (const value of values) {
         assert.ok(
@@ -313,7 +318,7 @@ function verifyTargetedCollisions() {
   assert.equal(recombination.details.value, 'X');
   assertValueForms(
     recombination,
-    expandDiagnosticSecrets(['LONG_SECRET', ']X']),
+    allForms(['LONG_SECRET', ']X']),
     'recombination',
   );
 
@@ -378,11 +383,15 @@ async function verifyCommitWorkflows() {
     const setup = makePort(() => undefined);
     setup.counts.added = [];
     setup.counts.commits = 0;
+    setup.counts.statusReads = 0;
     Object.assign(setup.port, {
-      statusMatrix: async () => [
-        ['docs/added.md', 0, 2, 0],
-        ['other/ignored.md', 0, 2, 0],
-      ],
+      statusMatrix: async () => {
+        setup.counts.statusReads += 1;
+        return [
+          ['docs/added.md', 0, 2, 0],
+          ['other/ignored.md', 0, 2, 0],
+        ];
+      },
       addFile: async (path) => {
         setup.counts.added.push(path);
       },
@@ -429,6 +438,18 @@ async function verifyCommitWorkflows() {
   assert.equal(composed.counts.fetches, 1);
   assert.equal(composed.counts.pushes, 1);
 
+  const detached = makeCommitPort();
+  detached.port.currentBranch = async () => null;
+  assert.deepEqual(await commitAndSync(detached.port, options), {
+    ok: false,
+    error: 'conflict',
+    commitCompleted: false,
+  });
+  assert.equal(detached.counts.statusReads, 0);
+  assert.equal(detached.counts.commits, 0);
+  assert.equal(detached.counts.fetches, 0);
+  assert.equal(detached.counts.pushes, 0);
+
   const failure = makeCommitPort();
   const entries = [];
   const credentials = {
@@ -451,7 +472,7 @@ async function verifyCommitWorkflows() {
   assert.equal(failure.counts.pushes, 0);
   assertEntryForms(
     entries,
-    expandDiagnosticSecrets([credentials.username, credentials.password]),
+    allForms([credentials.username, credentials.password]),
     'commit redaction',
   );
 }
@@ -531,26 +552,63 @@ function verifyDifferentialCases() {
     const forms = expandDiagnosticSecrets([value]);
     const latin1 = Buffer.from(value, 'utf8').toString('latin1');
     assert.ok(forms.includes(latin1), `latin1 missing for ${value}`);
+    // Independent WHATWG oracle: URLSearchParams shares the
+    // application/x-www-form-urlencoded serializer and, unlike
+    // encodeURIComponent, never throws on lone surrogates (USVString).
+    const standard = standardForm(value);
+    assert.ok(forms.includes(value), `raw form missing for ${value}`);
+    assert.ok(
+      forms.includes(lowerPercents(value)),
+      `lowercase canonical form missing for ${value}`,
+    );
+    assert.ok(forms.includes(standard), `standard form missing for ${value}`);
+    assert.ok(
+      forms.includes(lowerPercents(standard)),
+      `lowercase standard form missing for ${value}`,
+    );
+    assert.ok(
+      forms.includes(standardForm(standard)),
+      `double standard form missing for ${value}`,
+    );
+    assert.ok(
+      forms.includes(lowerPercents(standardForm(standard))),
+      `lowercase double standard form missing for ${value}`,
+    );
+    // Only the encoder calls may throw (lone surrogates). The coverage
+    // assertions stay OUTSIDE the try: swallowing them here would let a
+    // missing form pass silently, which is exactly what a gate must prevent.
+    let expected = [];
     try {
       const component = encodeURIComponent(value);
-      const expected = [
-        value,
+      const uri = encodeURI(value);
+      const legacy = component.replace(/%20/g, '+');
+      const uriLegacy = uri.replace(/%20/g, '+');
+      expected = [
         component,
-        encodeURI(value),
-        component.replace(/%20/g, '+'),
-        component.replace(/%[0-9A-F]{2}/g, (match) => match.toLowerCase()),
+        uri,
+        lowerPercents(uri),
+        legacy,
+        lowerPercents(legacy),
+        lowerPercents(component),
+        uriLegacy,
+        lowerPercents(uriLegacy),
         encodeURIComponent(component),
       ];
-      for (const form of expected) {
-        assert.ok(forms.includes(form), `URI form missing for ${value}`);
-      }
     } catch {
-      assert.ok(forms.includes(value), `canonical malformed form missing`);
+      // Lone surrogates: encodeURI/encodeURIComponent throw, while the raw,
+      // standard-form and latin1 oracles above still apply.
+    }
+    for (const form of expected) {
+      assert.ok(forms.includes(form), `URI form missing for ${value}: ${form}`);
     }
     const entry = emitValue(value, [value]);
     assert.equal(entry.message, '[redacted]');
     assert.equal(entry.details.value, '[redacted]');
-    assertValueForms(entry, forms, `differential ${JSON.stringify(value)}`);
+    assertValueForms(
+      entry,
+      allForms([value]),
+      `differential ${JSON.stringify(value)}`,
+    );
   }
   assert.equal(checked, 30);
   return checked;
@@ -596,7 +654,7 @@ function verifyExhaustiveCombinations() {
 
   let checked = 0;
   for (const secrets of secretSets) {
-    const forms = expandDiagnosticSecrets(secrets);
+    const forms = allForms(secrets);
     for (const text of texts) {
       checked += 1;
       const entry = emitValue(text, secrets);
@@ -611,16 +669,432 @@ function verifyExhaustiveCombinations() {
   return checked;
 }
 
+function verifyTargetedForms() {
+  // Fixtures where the standard form serializer differs from
+  // encodeURIComponent/encodeURI. Deliberately outside the historical
+  // differential (30) and exhaustive (12 648) counters.
+  const fixtures = ['a~b', "a!b'c(d)e", 'a ~b'];
+  for (const value of fixtures) {
+    const standard = new URLSearchParams([['k', value]]).toString().slice(2);
+    assert.notEqual(
+      standard,
+      encodeURIComponent(value),
+      `fixture ${JSON.stringify(value)} must distinguish the standard form`,
+    );
+    const libForms = expandDiagnosticSecrets([value]);
+    assert.ok(
+      libForms.includes(standard),
+      `standard form missing for ${JSON.stringify(value)}`,
+    );
+    const entry = emitValue(`token=${standard}`, [value]);
+    assert.equal(entry.message, 'token=[redacted]');
+    assertValueForms(
+      entry,
+      allForms([value]),
+      `targeted ${JSON.stringify(value)}`,
+    );
+  }
+}
+
+function mixedPercentVariants(serialized) {
+  // Variants where only a strict subset of percent triplets is lowercased.
+  const matches = [...serialized.matchAll(/%[0-9A-F]{2}/g)];
+  const variants = [];
+  for (let mask = 1; mask < (1 << matches.length) - 1; mask += 1) {
+    let result = '';
+    let cursor = 0;
+    matches.forEach((match, index) => {
+      result += serialized.slice(cursor, match.index);
+      const text = match[0];
+      result += (mask & (1 << index)) === 0 ? text : text.toLowerCase();
+      cursor = match.index + text.length;
+    });
+    variants.push(result + serialized.slice(cursor));
+  }
+  return variants;
+}
+
+function standardForm(value) {
+  // Independent WHATWG oracle for the application/x-www-form-urlencoded
+  // serialization; never throws, unlike encodeURIComponent.
+  return new URLSearchParams([['k', value]]).toString().slice(2);
+}
+
+function coveredForms(value) {
+  // Independent oracle set of the representations the contract covers. The
+  // encoder calls are defensive because lone surrogates make them throw;
+  // the raw, standard-form and latin1 oracles always apply.
+  const standard = standardForm(value);
+  const forms = new Set([
+    value,
+    lowerPercents(value),
+    standard,
+    lowerPercents(standard),
+    standardForm(standard),
+    lowerPercents(standardForm(standard)),
+    Buffer.from(value, 'utf8').toString('latin1'),
+  ]);
+  try {
+    const component = encodeURIComponent(value);
+    const uri = encodeURI(value);
+    const legacy = component.replace(/%20/g, '+');
+    const uriLegacy = uri.replace(/%20/g, '+');
+    for (const form of [
+      component,
+      uri,
+      lowerPercents(uri),
+      legacy,
+      lowerPercents(legacy),
+      lowerPercents(component),
+      uriLegacy,
+      lowerPercents(uriLegacy),
+      encodeURIComponent(component),
+    ]) {
+      forms.add(form);
+    }
+  } catch {
+    // Lone surrogates: only the non-throwing oracles above apply.
+  }
+  return forms;
+}
+
+function independentForms(secrets) {
+  const forms = new Set();
+  for (const secret of secrets) {
+    if (!secret) continue;
+    for (const form of coveredForms(secret)) forms.add(form);
+  }
+  return [...forms];
+}
+
+function allForms(secrets) {
+  // Union of the library expansion and the independent oracles, so a form
+  // dropped by the library still fails the no-leak assertions instead of
+  // disappearing from the reference set (auto-referential blind spot).
+  return [
+    ...new Set([
+      ...expandDiagnosticSecrets(secrets),
+      ...independentForms(secrets),
+    ]),
+  ];
+}
+
+function encodeEveryByte(text) {
+  return [...Buffer.from(text, 'utf8')]
+    .map((byte) => `%${byte.toString(16).toUpperCase().padStart(2, '0')}`)
+    .join('');
+}
+
+function partialCaseVariants(serialized) {
+  // Variants where only one hex digit of each triplet changes case.
+  return [
+    serialized.replace(
+      /%([0-9A-F])([0-9A-F])/g,
+      (match, first, second) => `%${first.toLowerCase()}${second}`,
+    ),
+    serialized.replace(
+      /%([0-9A-F])([0-9A-F])/g,
+      (match, first, second) => `%${first}${second.toLowerCase()}`,
+    ),
+  ];
+}
+
+function htmlEntityVariants(text) {
+  // Decimal and hexadecimal HTML entities for non-ASCII characters.
+  const variants = [[], []];
+  for (const character of text) {
+    const code = character.codePointAt(0);
+    if (code < 0x80) continue;
+    variants[0].push(`&#${code};`);
+    variants[1].push(`&#x${code.toString(16).toUpperCase()};`);
+  }
+  return variants.map((parts) => parts.join(''));
+}
+
+function innerLowercaseDouble(serialized) {
+  // Lowercase the hex digits following an encoded percent sign (%25), which
+  // are the inner triplet of a double-encoded form.
+  return serialized.replace(
+    /%25([0-9A-F]{2})/g,
+    (match, hex) => `%25${hex.toLowerCase()}`,
+  );
+}
+
+function verifyExcludedForms() {
+  // Contract boundary: these representations are intentionally NOT matched.
+  // Pin them so widening coverage requires a spec change rather than
+  // happening silently, and so the gate cannot pass vacuously. Candidates
+  // are derived from every covered base (canonical, standard, component,
+  // URI and legacy forms) so no excluded cell stays silent.
+  const cases = [
+    '/ü ',
+    '/%',
+    '~ ',
+    '~',
+    'abc',
+    'ab%CDef',
+    'a/b c',
+    'ü/x y',
+    'a b',
+  ];
+  let effective = 0;
+  const perCase = new Map();
+  for (const value of cases) {
+    const forms = new Set(expandDiagnosticSecrets([value]));
+    const included = coveredForms(value);
+    const standard = standardForm(value);
+    const bases = [value, standard];
+    try {
+      const component = encodeURIComponent(value);
+      const uri = encodeURI(value);
+      bases.push(
+        component,
+        uri,
+        component.replace(/%20/g, '+'),
+        uri.replace(/%20/g, '+'),
+      );
+    } catch {
+      // Fixtures never contain lone surrogates; keep the gate total anyway.
+    }
+    const candidates = [
+      encodeURI(encodeURI(value)),
+      standard.replace(/\+/g, '%20'),
+      encodeEveryByte(value),
+      Buffer.from(value, 'utf8').toString('base64'),
+      ...htmlEntityVariants(value),
+      innerLowercaseDouble(standardForm(standard)),
+    ];
+    try {
+      // Inner-lowercase of the double URI-component form as well, so both
+      // double bases are pinned rather than only the standard one.
+      candidates.push(
+        innerLowercaseDouble(encodeURIComponent(encodeURIComponent(value))),
+      );
+    } catch {
+      // Fixtures never contain lone surrogates; keep the gate total anyway.
+    }
+    for (const base of bases) {
+      candidates.push(
+        ...mixedPercentVariants(base),
+        ...partialCaseVariants(base),
+      );
+    }
+    assert.ok(
+      candidates.length > 0,
+      `exclusion fixtures must generate candidates for ${JSON.stringify(value)}`,
+    );
+    let caseEffective = 0;
+    for (const candidate of candidates) {
+      // Skip empty candidates (for example HTML entities on an ASCII-only
+      // fixture): asserting on them would be vacuous. Also skip candidates
+      // that coincide with a covered form (a triplet without hex letters
+      // lowercases to itself).
+      if (!candidate || included.has(candidate)) continue;
+      effective += 1;
+      caseEffective += 1;
+      assert.ok(
+        !forms.has(candidate),
+        `excluded form unexpectedly matched for ${JSON.stringify(value)}: ${candidate}`,
+      );
+    }
+    perCase.set(value, caseEffective);
+  }
+  // Guard against a vacuous gate, globally and for every fixture: each case
+  // must contribute at least one real exclusion assertion.
+  assert.ok(effective > 0, 'exclusion boundary gate must not be vacuous');
+  for (const [value, count] of perCase) {
+    assert.ok(
+      count > 0,
+      `exclusion fixture ${JSON.stringify(value)} must not be vacuous`,
+    );
+  }
+  return effective;
+}
+
+function verifyEncodedCredentialTexts() {
+  // Independent-oracle sweep: credential-bearing texts produced by real
+  // serializers (URLSearchParams, encodeURIComponent, encodeURI and their
+  // lowercase/legacy variants) must be redacted, not only raw texts. This
+  // closes the blind spot of the historical exhaustive sweep, whose texts
+  // are all raw.
+  const secretSets = [
+    ['päss/word'],
+    ['a/ü'],
+    ['~ü '],
+    ['a@b +%ü', 'päss🔐'],
+    ['red', 'acted'],
+    ['user', 'user123'],
+    ['A\ud800B'],
+    ['ab%CDef'],
+    ['a/b c'],
+    ['ü/x y'],
+    ['~'],
+    ['a b'],
+  ];
+  let checked = 0;
+  for (const secrets of secretSets) {
+    const libForms = expandDiagnosticSecrets(secrets);
+    const forms = allForms(secrets);
+    for (const secret of secrets) {
+      if (!secret) continue;
+      const standard = standardForm(secret);
+      // Distinct oracle forms only: several serializers coincide on
+      // alphanumeric secrets, and the counter must reflect real texts.
+      const oracles = new Set([
+        secret,
+        lowerPercents(secret),
+        standard,
+        lowerPercents(standard),
+        standardForm(standard),
+        lowerPercents(standardForm(standard)),
+        Buffer.from(secret, 'utf8').toString('latin1'),
+      ]);
+      try {
+        const component = encodeURIComponent(secret);
+        const uri = encodeURI(secret);
+        const legacy = component.replace(/%20/g, '+');
+        const uriLegacy = uri.replace(/%20/g, '+');
+        for (const form of [
+          component,
+          uri,
+          lowerPercents(uri),
+          legacy,
+          lowerPercents(legacy),
+          lowerPercents(component),
+          uriLegacy,
+          lowerPercents(uriLegacy),
+          encodeURIComponent(component),
+        ]) {
+          oracles.add(form);
+        }
+      } catch {
+        // Lone surrogates make encodeURI/encodeURIComponent throw; the
+        // URLSearchParams oracle above still applies (USVString replacement).
+      }
+      for (const encoded of oracles) {
+        // Oracle -> library direction: every independently computed form must
+        // be covered, so dropping a form from the expansion fails the gate.
+        assert.ok(
+          libForms.includes(encoded),
+          `oracle form not covered for ${JSON.stringify(secret)}: ${encoded}`,
+        );
+        for (const text of [
+          `fatal https://user:${encoded}@example.invalid/repo.git`,
+          `token=${encoded}`,
+        ]) {
+          checked += 1;
+          const entry = emitValue(text, secrets);
+          assertValueForms(
+            entry,
+            forms,
+            `encoded credential ${JSON.stringify({ secrets, text })}`,
+          );
+        }
+      }
+    }
+  }
+  assert.ok(checked > 0, 'encoded credential sweep must not be vacuous');
+  return checked;
+}
+
+function verifyNonStringPrimitives() {
+  // Bigint is stringified by the sanitizer and must go through redaction.
+  // Plain numbers and booleans keep their type: credentials are
+  // caller-supplied strings, so they are documented as non-vectors.
+  const entries = [];
+  emitDiagnostic(
+    {
+      namespace: 'smoke',
+      diagnostics: { emit: (entry) => entries.push(entry) },
+    },
+    {
+      level: 'error',
+      scope: 'git.clone',
+      message: 'count',
+      details: { count: 12345n, ratio: 12345, flag: true },
+    },
+    ['12345'],
+  );
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].details.count, '[redacted]');
+  assert.equal(entries[0].details.ratio, 12345);
+  assert.equal(entries[0].details.flag, true);
+}
+
+async function verifyRawOutcomeDetail() {
+  // Contract: CloneOutcome.detail is raw and must be sanitized by the caller,
+  // while the diagnostic entries emitted for the same failure are redacted.
+  const credentials = { username: 'detail-user', password: 'päss/word' };
+  const entries = [];
+  const port = Object.create(GitPort.prototype);
+  port.listServerRefs = async () => {
+    throw new Error(
+      'fatal https://detail-user:p%c3%a4ss/word@example.invalid/repo.git',
+    );
+  };
+  const outcome = await cloneRepository(port, {
+    remoteUrl: 'https://example.invalid/repo.git',
+    credentials,
+    remoteName: 'origin',
+    namespace: 'detail-smoke',
+    resetRepository: async () => {},
+    diagnostics: { emit: (entry) => entries.push(entry) },
+  });
+  const forms = allForms([credentials.username, credentials.password]);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.error, 'internal');
+  assert.equal(typeof outcome.detail, 'string');
+  assert.ok(
+    outcome.detail.includes('p%c3%a4ss/word'),
+    'outcome detail must remain raw for the caller',
+  );
+  assert.ok(entries.length > 0);
+  assertEntryForms(entries, forms, 'raw outcome detail diagnostics');
+
+  // Demonstrate the documented caller-side sanitization with the exported
+  // collision-safe helper. Sequential split/join replacement is unsafe and
+  // must not be used here: it can leave credentials visible.
+  const sanitized = redactDiagnosticText(outcome.detail, [
+    credentials.username,
+    credentials.password,
+  ]);
+  for (const form of forms) {
+    assert.ok(
+      !sanitized.includes(form),
+      `caller sanitization left ${JSON.stringify(form)}`,
+    );
+  }
+
+  // The helper must stay collision-safe where sequential replacement fails.
+  const collisionForms = allForms(['red', 'acted']);
+  const collision = redactDiagnosticText(
+    'https://red:acted@example.invalid/repo.git',
+    ['red', 'acted'],
+  );
+  assert.equal(collision, 'https://:@example.invalid/repo.git');
+  for (const form of collisionForms) {
+    assert.ok(
+      !collision.includes(form),
+      `helper collision fallback left ${JSON.stringify(form)}`,
+    );
+  }
+}
+
 await verifyBuiltSurface();
 await verifySyncWorkflows();
 await verifyDirectPrimitivesAndErrors();
 await verifyCommitWorkflows();
 await verifyScheduler();
 await verifyBuiltCloneRedaction();
+await verifyRawOutcomeDetail();
 verifyTargetedCollisions();
+verifyNonStringPrimitives();
 const differentialCount = verifyDifferentialCases();
 const exhaustiveCount = verifyExhaustiveCombinations();
+verifyTargetedForms();
+const encodedCount = verifyEncodedCredentialTexts();
+const exclusionCount = verifyExcludedForms();
 
 console.log(
-  `smoke ok: built exports/declarations, workflows/redaction/scheduler, built clone collisions, ${differentialCount} differential cases, ${exhaustiveCount} exhaustive combinations`,
+  `smoke ok: built exports/declarations, workflows/redaction/scheduler, built clone collisions, raw outcome detail contract, ${differentialCount} differential cases (URLSearchParams oracle), ${exhaustiveCount} exhaustive combinations, targeted standard-form fixtures, ${encodedCount} encoded credential texts, ${exclusionCount} exclusion boundary assertions (mixed and partial percent-case, inner-lowercase double on both double bases, double encodeURI, hybrid, unreserved-encoded, Base64, HTML entities)`,
 );

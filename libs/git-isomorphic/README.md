@@ -1,6 +1,6 @@
 # @anthonypena/git-isomorphic
 
-**Experimental — version `0.1.1`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
+**Experimental — version `0.2.0`.** The API and behavior contracts may change while the package is evaluated in consuming applications.
 
 Framework-independent [isomorphic-git](https://isomorphic-git.org/) primitives implementing the `@anthonypena/git-core` `GitPort`, plus generic worktree listing, path-filtered history, port-boundary error mapping and redacted HTTP diagnostics. Every repository identity (filesystem, HTTP client, `dir`, `gitdir`, default remote name, diagnostic namespace) is injected by the caller; nothing is hardcoded to an application.
 
@@ -148,7 +148,9 @@ Creates an `IsomorphicGitPort` — the `@anthonypena/git-core` `GitPort` plus `l
 
 ### Primitives
 
-Every repository-local `GitPort` primitive is implemented over isomorphic-git with both `dir` and `gitdir` always passed (`listServerRefs` is the exception: it is HTTP-only and takes no repository directories): `listServerRefs` (protocol v1), `initRepo`, `addRemote`, `fetch` (`singleBranch: true`; `tags` omitted only when the caller omitted it), `push`, `listRefs`, `resolveRef`, `resolveRefOrNull` (the one explicitly nullable lookup), `writeRef` (symbolic/force options pass through), `checkout` (forced), `currentBranch` (missing value normalizes to `null`; failures still surface), `findMergeBase`, `log` (newest-first, timestamps in milliseconds, trimmed messages), `cherryPick`, `statusMatrix`, `addFile`, `removeFile` and `commit`. The package adds:
+Every repository-local `GitPort` primitive is implemented over isomorphic-git with both `dir` and `gitdir` always passed (`listServerRefs` is the exception: it is HTTP-only and takes no repository directories): `listServerRefs` (protocol v1), `initRepo`, `addRemote`, `fetch` (`singleBranch: true`; `tags` omitted only when the caller omitted it), `push`, `listRefs`, `resolveRef`, `resolveRefOrNull` (the one explicitly nullable lookup), `writeRef` (symbolic/force options pass through), `checkout` (forced), `currentBranch` (missing value normalizes to `null`; failures still surface), `findMergeBase`, `log` (newest-first, timestamps in milliseconds, trimmed messages), `cherryPick`, `statusMatrix`, `addFile`, `removeFile` and `commit`. For `cherryPick`, an explicit repository `user.name` leaves committer resolution to isomorphic-git. When `user.name` is `undefined`, the port reads the original commit and supplies only its committer name plus the configured `user.email`, or the original email when none is configured. Original timestamp and timezone are not reused, so replay metadata is fresh; explicit empty values are preserved.
+
+The package adds:
 
 - `listWorkFiles()` — checked-out worktree files as repository-relative paths.
 - `logPath(ref, pathPrefix)` — path-filtered history; one trailing slash is stripped from a nonempty prefix and an empty prefix omits the underlying `filepath` filter.
@@ -300,14 +302,14 @@ The stdin regression suite uses Vitest `describe.each` to run all five cases 10 
 
 ### Real interoperability tests
 
-The integration layer starts a disposable Smart HTTP remote per test: a temporary bare repository seeded with one commit, served by `git http-backend` behind a local CGI gateway on an ephemeral `127.0.0.1` port, plus a seed repository that advances the remote with the system Git CLI. It exercises real clone/fetch/push round trips, divergent-history rebases, a conflicting edit and the remote-advance retry through this package and `@anthonypena/git-core`.
+The integration layer starts a disposable Smart HTTP remote per test: a temporary bare repository seeded with one commit, served by `git http-backend` behind a local CGI gateway on an ephemeral `127.0.0.1` port, plus a seed repository that advances the remote with the system Git CLI. It exercises real clone/fetch/push round trips, divergent-history rebases without repository user configuration, a conflicting edit with automatic pre-pull branch/worktree restoration, and the remote-advance retry through this package and `@anthonypena/git-core`.
 
 Limits and prerequisites:
 
 - Requires the system Git (`git http-backend`) on the host; the suite fails fast with a clear message when it is missing.
 - Loopback only: no external network and no developer credential is used; credentials in the tests are dummy values the fixture never challenges.
 - Every test cleans up its server, sockets and temporary repositories, including on startup failure.
-- The consumer owns the repo-local user identity (`user.name`/`user.email`) that isomorphic-git reads for committer names when cherry-picking; the tests configure it explicitly, like a consumer workflow would.
+- Divergent fixtures do not configure repo-local `user.name` or `user.email`; mocked unit tests separately pin explicit-configuration priority, empty values and fresh fallback metadata.
 
 ## OpenSpec
 

@@ -94,7 +94,7 @@ function sanitize(
   if (typeof value === 'string') return redact(value, secrets);
   if (value === null || typeof value === 'number' || typeof value === 'boolean')
     return value;
-  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'bigint') return redact(value.toString(), secrets);
   if (
     value === undefined ||
     typeof value === 'function' ||
@@ -134,6 +134,22 @@ function sanitize(
   return String(value);
 }
 
+/**
+ * Redact one free-text string with the same collision-safe algorithm used for
+ * diagnostic entries: earliest/longest single pass, final all-form
+ * verification and empty fallback. Exported for callers that must sanitize
+ * raw values outside diagnostics, such as `CloneOutcome.detail`, before
+ * logging or persisting them. Sequential split/join replacement is unsafe
+ * because later secrets can match inside earlier markers and splice
+ * cleartext; always prefer this helper.
+ */
+export function redactDiagnosticText(
+  text: string,
+  secrets: readonly string[],
+): string {
+  return redact(text, expandDiagnosticSecrets(secrets));
+}
+
 /** Emit a structured entry without writing to the console or exposing supplied secrets. */
 export function emitDiagnostic(
   options: DiagnosticOptions,
@@ -141,9 +157,14 @@ export function emitDiagnostic(
   secrets: readonly string[] = [],
 ): void {
   const expandedSecrets = expandDiagnosticSecrets(secrets);
+  // Fixed schema enums and object keys are excluded from free-text matching.
+  // Scope and namespace values use the same collision-safe redaction as messages.
+  const namespace = redact(options.namespace, expandedSecrets);
+  const scope = redact(entry.scope, expandedSecrets);
   options.diagnostics?.emit({
     ...entry,
-    namespace: options.namespace,
+    namespace,
+    scope,
     message: redact(entry.message, expandedSecrets),
     error: sanitize(entry.error, expandedSecrets, new WeakSet()),
     details: entry.details

@@ -136,8 +136,17 @@ A final test-evidence review found the delayed-spawn cleanup tests still relied 
 
 - **Coordinated release preparation (2026-12-28, local only) :** explicitly authorized under Inku Kami task 6.3, the package version is now **0.1.1** with normalized core dependency **0.1.2**; README status matches. Fresh gates pass **9 files / 125 tests** plus Node smoke, typecheck, lint, Prettier and strict OpenSpec validation. Pack `anthonypena-git-isomorphic-0.1.1.tgz` SHA-256 `53138d9064a85ff03e3a40bf17ebb40c4198768595bb2e82a9a86d4a44cb2976`; packed dist/README match the tested artifacts. `pnpm-lock.yaml` remains unchanged. Logs/evidence: `/tmp/release-prep-iso-{test,typecheck,lint,pretty}.log` and `/tmp/inku-release-prep-pack-evidence.txt`. The earlier `0.1.0` pack `c4bd63b5…` is historical. No commit, push, publication, registry pin, sync or archive was performed.
 
+## Coordinated release publication (2026-12-30)
+
+- The preceding “local only” preparation entry is retained as historical evidence for that gate. Separate explicit approval subsequently authorized the coordinated core → Isomorphic → Expo publication sequence.
+- Commit `1ed119c641025903bb4acd5a2f4c31dd9c943728` (19 approved files) was pushed to `main`. CI run `52691840906` succeeded for every job and step, including build, tests, Prettier, lint and publish. Tag `releases/@anthonypena/git-isomorphic/0.1.1` points to that commit and npm `@anthonypena/git-isomorphic@0.1.1` is available.
+- Registry tarball SHA-256 `53138d9064a85ff03e3a40bf17ebb40c4198768595bb2e82a9a86d4a44cb2976` is byte-identical to the validated local pack. Extracted `dist`, `README.md` and `package.json` are identical; npm SHA-512 integrity and SHA-1 shasum match. The packed manifest normalizes `@anthonypena/git-core` to `0.1.2`.
+- Core `0.1.2` was published and verified first; Expo `0.1.1` was published only after this Isomorphic artifact passed its registry identity checks. The final publisher dry run reports `New package versions: []`. Full evidence: `/tmp/js-libs-release-execution-report.md`.
+- No Inku Kami registry pin, clean `npm ci`, corrective APK/device run, sync/archive or `PLAN.md` update was performed. Inku Kami task 6.3 remains open. This evidence edit is uncommitted and grants no further authorization.
+
 ## Workflow follow-up
 
-- Local preparation of `@anthonypena/git-isomorphic@0.1.1` is authorized; obtain separate explicit approval before any commit, push or publication.
-- Let `git-expo` validate against the local package before any publication; publish in dependency order after approval.
-- Review, verify and archive this change only after its package evidence is complete and the coordinated consumer plan remains satisfiable.
+- Local preparation and the separately approved commit/push/publication of `@anthonypena/git-isomorphic@0.1.1` are complete; see the publication evidence above.
+- Inku Kami must still consume the exact registry artifacts through a separately authorized clean `npm ci`, artifact identity checks and the full application gate before task 6.3 can be checked.
+- Require the corrective APK build and manual clone/synchronization/refresh result on device before final review.
+- Review, verify, sync and archive this change only after all consumer evidence is complete and separate explicit approvals have been obtained.

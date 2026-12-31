@@ -134,8 +134,17 @@ The 8 new overload-contract tests (compile-time + runtime) prove: the injected-L
 
 - **Coordinated release preparation (2026-12-28, local only) :** explicitly authorized under Inku Kami task 6.3, the package version is now **0.1.1** with normalized dependencies core **0.1.2** and Isomorphic **0.1.1**; README status matches and the peer range remains `expo-file-system: ^58.0.0`. Fresh gates pass **8 files / 146 tests** plus Node smoke, typecheck, lint, Prettier and strict OpenSpec validation. Pack `anthonypena-git-expo-0.1.1.tgz` SHA-256 `0f3b715502ad012e5c905b4cbe1c934879859fade71b220c44922f2e32846463`; packed dist/README match the tested artifacts. `pnpm-lock.yaml` remains unchanged. Logs/evidence: `/tmp/release-prep-expo-{test,typecheck,lint,pretty}.log` and `/tmp/inku-release-prep-pack-evidence.txt`. No commit, push, publication, registry pin, sync or archive was performed.
 
+## Coordinated release publication (2026-12-30)
+
+- The preceding “local only” preparation entry is retained as historical evidence for that gate. Separate explicit approval subsequently authorized the coordinated core → Isomorphic → Expo publication sequence.
+- Commit `5d28ab8794bbcd1ef652a685271c709c5f9e45e9` (20 approved files) was pushed to `main`. CI run `52692337268` succeeded for every job and step, including build, tests, Prettier, lint and publish. Tag `releases/@anthonypena/git-expo/0.1.1` points to that commit and npm `@anthonypena/git-expo@0.1.1` is available.
+- Registry tarball SHA-256 `0f3b715502ad012e5c905b4cbe1c934879859fade71b220c44922f2e32846463` is byte-identical to the validated local pack. Extracted `dist`, `README.md` and `package.json` are identical; npm SHA-512 integrity and SHA-1 shasum match. The packed manifest normalizes core to `0.1.2` and Isomorphic to `0.1.1`, and retains peer `expo-file-system: ^58.0.0`.
+- Core `0.1.2` and Isomorphic `0.1.1` were published and verified first. Local `main` and `origin/main` now point to the Expo commit, and the final publisher dry run reports `New package versions: []`. Full evidence: `/tmp/js-libs-release-execution-report.md`.
+- No Inku Kami registry pin, clean `npm ci`, registry consumer gate, corrective APK/device run, sync/archive or `PLAN.md` update was performed. Inku Kami tasks 6.3–6.5 remain open. This evidence edit is uncommitted and grants no further authorization.
+
 ## Workflow follow-up
 
-- Local preparation of `@anthonypena/git-expo@0.1.1` is authorized; obtain separate explicit approval before any commit, push or publication, and publish only after `git-isomorphic` in dependency order.
-- Validate all three packages together in Inku Kami through local links before any registry pinning.
-- Require the full application gate, APK build and manual clone/sync smoke test on device before deleting the old adapter or archiving the lot-2 integration.
+- Local preparation and the separately approved commit/push/publication of `@anthonypena/git-expo@0.1.1` are complete; see the publication evidence above.
+- Validate all three exact registry artifacts together in Inku Kami through a separately authorized clean `npm ci`, artifact identity checks and the full application gate before checking task 6.3 or pinning any further version.
+- Require the corrective APK build and manual clone/synchronization/conflict-free-refresh result on device before final review, old-adapter deletion or archive.
+- Review, verify, sync and archive the lot-2 integration only after all registry and native evidence is complete and separate explicit approvals have been obtained.

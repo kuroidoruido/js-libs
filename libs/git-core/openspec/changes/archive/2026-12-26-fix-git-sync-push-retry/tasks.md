@@ -71,6 +71,13 @@ Recorded during apply on 2026-12-26 (all commands run from `libs/git-core` unles
 - Diagnosis: `npm whoami` returns **E401 Unauthorized** for `https://registry.npmjs.org/-/whoami`; the registry is the expected npmjs registry. `npm view @anthonypena/git-core versions dist-tags --json` still lists only `0.0.0-stage` and `0.1.0`, with `latest` at `0.1.0`.
 - **Current blocker:** the user must authenticate to npm with sufficient permission for the `@anthonypena` scope before the exact same tarball can be published. Do not retry until that access changes.
 
+### CI publication — completed successfully
+
+- After the direct-publish authentication blocker, the user specified the repository's CI publication flow and explicitly approved a scoped commit and push. Commit `c0cc769 fix(git-core): retry sync after remote advance` was created with only the seven intended package files and this change's artifacts; it was pushed to `origin/main` together with the already-local commit `5041440`.
+- GitHub Actions run **52021771480** (`Auto publish`, head `c0cc7694a29eb7345a97ceefea67f0c07bcfc1ca`) completed with **success**: https://github.com/kuroidoruido/js-libs/actions/runs/52021771480. The release tag `releases/@anthonypena/git-core/0.1.1` points to `c0cc769` on origin, and npm `latest` is now `0.1.1`.
+- The registry tarball was downloaded from `https://registry.npmjs.org/@anthonypena/git-core/-/git-core-0.1.1.tgz` and compared with the locally validated artifact. They are **byte-identical**: SHA-256 `cf95c5739f825cd1b0b2b1c07f35405841468895ba85b14bcf28de22ce4aa72f`; registry SHA-1 `5e9b64977cae5deb5a5cda68d845336dbf17ced2` matches `dist.shasum`.
+- This section supersedes the earlier authentication-blocker status above. No other package was published by the CI dry-run or release tag inspection.
+
 ## Workflow follow-up
 
 - Obtain separate explicit approval before publishing `@anthonypena/git-core@0.1.1` to npm.
